@@ -34,6 +34,17 @@ interface Puzzle { id: string; fen: string; moves: string[] /* UCI */; rating: n
 
 Wie bei Lichess ist `fen` die Stellung **vor** dem Gegnerzug `moves[0]`; der Löser spielt `moves[1]`, `moves[3]`, …
 
+### Puzzles: Lichess puzzle database (database.lichess.org), CC0
+
+Die mitgelieferten Puzzles stammen aus der [Lichess-Puzzle-Datenbank](https://database.lichess.org/#puzzles) (Lizenz: [CC0](https://creativecommons.org/publicdomain/zero/1.0/)).
+
+- **Erzeugung:** Die Action `.github/workflows/build-puzzles.yml` (manuell oder bei Änderungen in `scripts/**`) lädt `lichess_db_puzzle.csv.zst`, entpackt sie und ruft `scripts/build_puzzles.py` auf; das Ergebnis wird nach `main` committet und danach der Pages-Deploy gestartet.
+- **Auswahl:** Popularity ≥ 85, NbPlays ≥ 500, RatingDeviation ≤ 85; höchstens 150.000 Puzzles, möglichst gleichmäßig über die Ratings 400–2999 verteilt, je Bucket die beliebtesten.
+- **Dateien:** `public/puzzles/r{bucket}.json` je 100er-Bucket (`r1200.json` = 1200–1299), ein Array von Arrays `[id, fen, moves, rating, themes, popularity]`; `moves` (UCI) und `themes` sind Leerzeichen-getrennte Strings. `public/puzzles/index.json`: `{ buckets: { "1200": anzahl, … }, themes: [[theme, anzahl], …], total, source, built }`.
+- **Wichtig:** Der erste Zug in `moves` ist der Zug des Gegners. `fen` ist die Stellung davor; dem Spieler wird die Stellung **nach** diesem ersten Zug gezeigt, er löst mit `moves[1]`, `moves[3]`, …
+
+Lokal: `unzstd lichess_db_puzzle.csv.zst && python3 scripts/build_puzzles.py lichess_db_puzzle.csv`
+
 ### Engine
 
 `analyse(fen, depth, { onInfo?, skillLevel? })` liefert ein Promise mit `{ cp } | { mate }` (aus Sicht von Weiß), `bestMove`, `pv` (UCI) und `depth`. Eine neue Anfrage bricht die laufende ab. Verwendet wird `stockfish-*-lite-single` – braucht keinen `SharedArrayBuffer` und damit keine COOP/COEP-Header, läuft also auf GitHub Pages.
