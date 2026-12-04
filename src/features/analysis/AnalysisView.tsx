@@ -1,15 +1,36 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import { Chess, validateFen } from 'chess.js';
 import { Board } from '../../components/Board';
 import { analyse, EngineCancelled, stopAnalysis } from '../../lib/engine';
-import { formatLine, formatScore, gameResultText, parseUci, START_FEN, scoreToWhiteShare, toUci, tryMove, uciLineToSan } from '../../lib/chess';
+import { formatLine, formatScore, gameResultText, parseUci, START_FEN, toUci, tryMove, uciLineToSan } from '../../lib/chess';
 import { getSetting, setSetting } from '../../lib/storage';
-import type { EngineResult, UciMove } from '../../lib/types';
+import type { EngineResult, Side, UciMove } from '../../lib/types';
+import { EvalGraph } from './EvalGraph';
+import { AiAnswer } from './AiAnswer';
+import {
+  isComplete,
+  loadExplanations,
+  loadReview,
+  REVIEW_DEPTH_DEFAULT,
+  REVIEW_DEPTH_MAX,
+  REVIEW_DEPTH_MIN,
+  runGameAnalysis,
+  saveExplanation,
+  type RunHandle,
+  type StoredExplanations,
+  type StoredReview,
+} from './gameAnalysis';
+import { gameAccuracy, JUDGEMENT_LABEL, JUDGEMENT_SYMBOL, keyMoments, reviewMoves, winPercent, type MoveReview, type PositionEval } from './review';
+import { askClaude, buildGamePrompt, buildMovePrompt, evalText, moveLabel, shareText, type MoveContext } from './aiExplain';
 
 interface Line {
   startFen: string;
   /** Züge in UCI ab startFen. */
   moves: string[];
+  /** PGN-Kopfzeilen der geladenen Partie. */
+  headers?: Record<string, string>;
+  /** Geladene Partie: eigene Züge auf dem Brett werden zu Varianten statt die Partie zu ändern. */
+  locked?: boolean;
 }
 
 interface Ply {
@@ -19,9 +40,25 @@ interface Ply {
   to: string;
 }
 
-const DEPTHS = [10, 14, 18, 22];
+interface Variation {
+  /** Stellung der Partie (Halbzug-Index), von der die Variante abzweigt. */
+  base: number;
+  moves: string[];
+}
 
-function replay(line: Line): Ply[] {
+interface Practice {
+  plies: number[];
+  idx: number;
+  status: 'solve' | 'right' | 'wrong' | 'shown';
+}
+
+const DEPTHS = [10, 14, 18, 22];
+const REVIEW_DEPTHS = Array.from({ length: REVIEW_DEPTH_MAX - REVIEW_DEPTH_MIN + 1 }, (_, i) => REVIEW_DEPTH_MIN + i);
+/** Name der Einstellung mit dem Chess.com-Benutzernamen (wird ggf. von einem anderen Tab gesetzt). */
+const CHESSCOM_SETTING = 'chesscom-username';
+const API_KEY_SETTING = 'anthropic-api-key';
+
+function replay(line: { startFen: string; moves: string[] }): Ply[] {
   const chess = new Chess(line.startFen);
   const plies: Ply[] = [];
   for (const uci of line.moves) {
@@ -37,36 +74,106 @@ function lineFromPgn(pgn: string): Line {
   chess.loadPgn(pgn);
   const verbose = chess.history({ verbose: true });
   const startFen = verbose[0]?.before ?? chess.fen();
-  return { startFen, moves: verbose.map((m) => toUci(m)) };
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(chess.getHeaders())) if (v) headers[k] = v;
+  return { startFen, moves: verbose.map((m) => toUci(m)), headers, locked: true };
+}
+
+function pgnOf(line: Line): string {
+  const chess = new Chess(line.startFen);
+  for (const [k, v] of Object.entries(line.headers ?? {})) {
+    if (k !== 'FEN' && k !== 'SetUp') chess.setHeader(k, v);
+  }
+  for (const uci of line.moves) if (!tryMove(chess, parseUci(uci))) break;
+  // Leere Standard-Kopfzeilen ("?") weglassen – hält den Prompt kompakt.
+  return chess.pgn().replace(/^\[\w+ "[?.]*"\]\n/gm, '');
+}
+
+/** Brettausrichtung aus Sicht des eigenen Spielers (Chess.com-Name oder "Ich" aus dem Partien-Tab). */
+function ownSide(headers: Record<string, string> | undefined, username: string): Side | null {
+  if (!headers) return null;
+  const names = [username.trim().toLowerCase(), 'ich'].filter(Boolean);
+  const white = (headers.White ?? '').trim().toLowerCase();
+  const black = (headers.Black ?? '').trim().toLowerCase();
+  if (names.includes(black)) return 'b';
+  if (names.includes(white)) return 'w';
+  return null;
+}
+
+function toEval(r: EngineResult): PositionEval {
+  return r.mate !== undefined ? { mate: r.mate, best: r.bestMove, pv: r.pv, depth: r.depth } : { cp: r.cp, best: r.bestMove, pv: r.pv, depth: r.depth };
+}
+
+const sideOfFen = (fen: string): Side => (fen.split(' ')[1] === 'b' ? 'b' : 'w');
+const sideName = (s: Side) => (s === 'w' ? 'Weiß' : 'Schwarz');
+
+async function loadUsername(): Promise<string> {
+  const fromDb = await getSetting<string>(CHESSCOM_SETTING, '');
+  if (fromDb) return fromDb;
+  try {
+    return localStorage.getItem(CHESSCOM_SETTING) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | null; onSeedConsumed: () => void }) {
   const [line, setLine] = useState<Line>({ startFen: START_FEN, moves: [] });
   const [cursor, setCursor] = useState(0); // Anzahl gespielter Halbzüge
+  const [variation, setVariation] = useState<Variation | null>(null);
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
   const [engineOn, setEngineOn] = useState(true);
   const [depth, setDepth] = useState(14);
+  const [reviewDepth, setReviewDepth] = useState(REVIEW_DEPTH_DEFAULT);
+  const [apiKey, setApiKey] = useState('');
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [username, setUsername] = useState('');
   const [result, setResult] = useState<{ fen: string; r: EngineResult; done: boolean } | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [loadOpen, setLoadOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [input, setInput] = useState('');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
+  const [review, setReview] = useState<StoredReview | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [explanations, setExplanations] = useState<StoredExplanations>({});
+  const [aiBusy, setAiBusy] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [practice, setPractice] = useState<Practice | null>(null);
+  const runRef = useRef<RunHandle | null>(null);
+  const aiAbort = useRef<AbortController | null>(null);
+  const autoStart = useRef(false);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const moveListRef = useRef<HTMLOListElement | null>(null);
 
   const plies = useMemo(() => replay(line), [line]);
-  const fen = cursor === 0 ? line.startFen : plies[cursor - 1]?.fen ?? line.startFen;
-  const last = cursor > 0 ? plies[cursor - 1] : null;
+  const fenAt = useCallback((pos: number) => (pos === 0 ? line.startFen : plies[pos - 1]?.fen ?? line.startFen), [line.startFen, plies]);
+  const varPlies = useMemo(() => (variation ? replay({ startFen: fenAt(variation.base), moves: variation.moves }) : []), [variation, fenAt]);
+  const practicePly = practice ? practice.plies[practice.idx] : null;
+  const fen = practicePly !== null ? fenAt(practicePly) : variation && varPlies.length ? varPlies[varPlies.length - 1].fen : fenAt(cursor);
+  const last = practicePly !== null ? (practicePly > 0 ? plies[practicePly - 1] : null) : variation && varPlies.length ? varPlies[varPlies.length - 1] : cursor > 0 ? plies[cursor - 1] : null;
   const gameOver = useMemo(() => gameResultText(new Chess(fen)), [fen]);
+  const firstColor = sideOfFen(line.startFen);
+  const running = progress !== null;
 
-  // Gespeicherte Einstellungen + letzte Stellung laden
+  // ---------- Laden / Speichern ----------
+
   useEffect(() => {
     void (async () => {
       setDepth(await getSetting('analysis-depth', 14));
       setEngineOn(await getSetting('analysis-engine', true));
+      setReviewDepth(await getSetting('review-depth', REVIEW_DEPTH_DEFAULT));
+      const key = await getSetting<string>(API_KEY_SETTING, '');
+      setApiKey(key);
+      setApiKeyInput(key);
+      setUsername(await loadUsername());
       if (!seedPgn) {
         const saved = await getSetting<(Line & { cursor: number }) | null>('analysis-line', null);
         if (saved) {
-          setLine({ startFen: saved.startFen, moves: saved.moves });
+          setLine({ startFen: saved.startFen, moves: saved.moves, headers: saved.headers, locked: saved.locked });
           setCursor(saved.cursor);
         }
       }
@@ -79,8 +186,12 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     if (!seedPgn) return;
     try {
       const l = lineFromPgn(seedPgn);
-      setLine(l);
-      setCursor(l.moves.length);
+      openLine(l, 0);
+      autoStart.current = true;
+      void loadUsername().then((u) => {
+        const side = ownSide(l.headers, u);
+        if (side) setOrientation(side === 'w' ? 'white' : 'black');
+      });
     } catch {
       setLoadError('PGN konnte nicht gelesen werden.');
     }
@@ -91,9 +202,114 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     if (restored) void setSetting('analysis-line', { ...line, cursor });
   }, [line, cursor, restored]);
 
-  // Engine-Analyse
+  // Gespeicherte Partie-Analyse und KI-Erklärungen zur aktuellen Zugfolge laden
   useEffect(() => {
-    if (!engineOn || gameOver) {
+    runRef.current?.cancel();
+    runRef.current = null;
+    setProgress(null);
+    setReview(null);
+    setExplanations({});
+    setPractice(null);
+    if (line.moves.length === 0) return;
+    let alive = true;
+    void (async () => {
+      const r = await loadReview(line.startFen, line.moves);
+      if (!alive) return;
+      setReview(r);
+      setExplanations(await loadExplanations(r.key));
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [line.startFen, line.moves]);
+
+  // Automatischer Start der Partie-Analyse, wenn eine Partie aus dem Partien-Tab geöffnet wurde
+  useEffect(() => {
+    if (!review || !autoStart.current) return;
+    autoStart.current = false;
+    if (!isComplete(review, reviewDepth)) startReview(review);
+  }, [review]);
+
+  useEffect(
+    () => () => {
+      runRef.current?.cancel();
+      aiAbort.current?.abort();
+      stopAnalysis();
+    },
+    [],
+  );
+
+  function openLine(l: Line, pos: number) {
+    setLine(l);
+    setCursor(pos);
+    setVariation(null);
+    setPractice(null);
+  }
+
+  // ---------- Partie-Analyse ----------
+
+  function startReview(base = review) {
+    if (!base || running) return;
+    setReviewError(null);
+    const handle = runGameAnalysis(base, reviewDepth, (r, done, total) => {
+      setReview(r);
+      setProgress({ done, total });
+    });
+    runRef.current = handle;
+    handle.done
+      .then((r) => {
+        if (runRef.current === handle) setReview(r);
+      })
+      .catch((e) => {
+        if (runRef.current === handle) setReviewError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (runRef.current === handle) {
+          runRef.current = null;
+          setProgress(null);
+        }
+      });
+  }
+
+  function cancelReview() {
+    runRef.current?.cancel();
+  }
+
+  const evals = review?.evals ?? [];
+  const reviews: (MoveReview | null)[] = useMemo(() => {
+    const out: (MoveReview | null)[] = [];
+    for (let i = 0; i < line.moves.length; i++) {
+      const a = evals[i];
+      const b = evals[i + 1];
+      if (!a || !b) {
+        out.push(null);
+        continue;
+      }
+      const color: Side = (i % 2 === 0) === (firstColor === 'w') ? 'w' : 'b';
+      const [r] = reviewMoves([a, b], [line.moves[i]], color);
+      out.push({ ...r, ply: i });
+    }
+    return out;
+  }, [evals, line.moves, firstColor]);
+  const complete = reviews.length > 0 && reviews.every(Boolean);
+  const doneReviews = useMemo(() => reviews.filter((r): r is MoveReview => !!r), [reviews]);
+  const accuracy = useMemo(() => (complete ? gameAccuracy(doneReviews) : null), [complete, doneReviews]);
+  const moments = useMemo(() => keyMoments(doneReviews), [doneReviews]);
+  const counts = useMemo(() => {
+    const c = { w: { inaccuracy: 0, mistake: 0, blunder: 0 }, b: { inaccuracy: 0, mistake: 0, blunder: 0 } };
+    for (const r of doneReviews) if (r.judgement === 'inaccuracy' || r.judgement === 'mistake' || r.judgement === 'blunder') c[r.color][r.judgement]++;
+    return c;
+  }, [doneReviews]);
+  const wins = useMemo(() => evals.map((e, i) => (e ? winPercent(e, sideOfFen(fenAt(i)) === 'w') : null)), [evals, fenAt]);
+  const mySide: Side = orientation === 'white' ? 'w' : 'b';
+
+  // ---------- Live-Engine ----------
+
+  const storedEval = !variation && practicePly === null ? evals[cursor] ?? null : null;
+
+  useEffect(() => {
+    if (running || practicePly !== null) return; // Partie-Analyse bzw. Puzzle nutzt die Engine
+    if (!engineOn || gameOver || storedEval) {
       stopAnalysis();
       setResult(null);
       return;
@@ -114,19 +330,90 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     return () => {
       alive = false;
     };
-  }, [fen, depth, engineOn, gameOver]);
+  }, [fen, depth, engineOn, gameOver, running, !!storedEval, practicePly]);
 
-  useEffect(() => () => stopAnalysis(), []);
+  const live = result && result.fen === fen ? result.r : null;
+  const shown: PositionEval | null = storedEval ?? (live ? toEval(live) : null);
+  const pvSan = shown ? uciLineToSan(fen, shown.pv.slice(0, 10)) : [];
+  const whiteShare = shown ? winPercent(shown, sideOfFen(fen) === 'w') / 100 : 0.5;
+
+  // ---------- Navigation ----------
+
+  const goTo = useCallback(
+    (pos: number) => {
+      setVariation(null);
+      setCursor(Math.max(0, Math.min(plies.length, pos)));
+    },
+    [plies.length],
+  );
+
+  const prev = useCallback(() => {
+    if (practice) return;
+    if (variation) {
+      const moves = variation.moves.slice(0, -1);
+      setVariation(moves.length ? { ...variation, moves } : null);
+      return;
+    }
+    goTo(cursor - 1);
+  }, [practice, variation, cursor, goTo]);
+
+  const next = useCallback(() => {
+    if (practice || variation) return;
+    goTo(cursor + 1);
+  }, [practice, variation, cursor, goTo]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key === 'ArrowLeft') prev();
+      else if (e.key === 'ArrowRight') next();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [prev, next]);
+
+  // Aktuellen Zug in der Zugliste sichtbar halten
+  useEffect(() => {
+    const el = moveListRef.current?.querySelector<HTMLElement>('.move.current');
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [cursor]);
+
+  function onTouchStart(e: TouchEvent) {
+    const t = e.target as HTMLElement;
+    if (t.closest('.board, .eval-graph, textarea, input, select')) {
+      touchStart.current = null;
+      return;
+    }
+    touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  }
+
+  function onTouchEnd(e: TouchEvent) {
+    const s = touchStart.current;
+    touchStart.current = null;
+    if (!s) return;
+    const dx = e.changedTouches[0].clientX - s.x;
+    const dy = e.changedTouches[0].clientY - s.y;
+    if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (dx < 0) next();
+    else prev();
+  }
+
+  // ---------- Züge auf dem Brett ----------
 
   function onMove(m: UciMove): boolean {
+    if (practice) return onPracticeMove(m);
     const chess = new Chess(fen);
     const mv = tryMove(chess, m);
     if (!mv) return false;
     const uci = toUci(mv);
-    if (line.moves[cursor] === uci) {
+    if (variation) {
+      setVariation({ ...variation, moves: [...variation.moves, uci] });
+    } else if (line.moves[cursor] === uci) {
       setCursor(cursor + 1);
+    } else if (line.locked) {
+      setVariation({ base: cursor, moves: [uci] });
     } else {
-      setLine({ startFen: line.startFen, moves: [...line.moves.slice(0, cursor), uci] });
+      setLine({ ...line, moves: [...line.moves.slice(0, cursor), uci] });
       setCursor(cursor + 1);
     }
     return true;
@@ -137,32 +424,98 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     setLoadError(null);
     if (!text) return;
     if (validateFen(text).ok) {
-      setLine({ startFen: text, moves: [] });
-      setCursor(0);
+      openLine({ startFen: text, moves: [] }, 0);
       setOrientation(text.split(' ')[1] === 'b' ? 'black' : 'white');
       setLoadOpen(false);
       return;
     }
     try {
       const l = lineFromPgn(text);
-      setLine(l);
-      setCursor(l.moves.length);
+      openLine(l, 0);
+      const side = ownSide(l.headers, username);
+      if (side) setOrientation(side === 'w' ? 'white' : 'black');
       setLoadOpen(false);
     } catch {
       setLoadError('Weder gültige FEN noch lesbares PGN.');
     }
   }
 
-  const current = result && result.fen === fen ? result.r : null;
-  const pvSan = current ? uciLineToSan(fen, current.pv.slice(0, 10)) : [];
-  const arrows =
-    current && current.bestMove
-      ? [{ startSquare: parseUci(current.bestMove).from, endSquare: parseUci(current.bestMove).to, color: 'rgba(100,181,246,0.85)' }]
-      : [];
-  const whiteShare = current ? scoreToWhiteShare(current) : 0.5;
+  // ---------- KI ----------
+
+  function moveContext(ply: number): MoveContext | null {
+    const r = reviews[ply];
+    const before = evals[ply];
+    if (!r || !before) return null;
+    return { pgn: pgnOf(line), fenBefore: fenAt(ply), fenAfter: fenAt(ply + 1), san: plies[ply].san, review: r, before, after: evals[ply + 1] ?? null };
+  }
+
+  function gamePrompt(): string {
+    const ctxs = moments.map((m) => moveContext(m.ply)).filter((c): c is MoveContext => !!c);
+    return buildGamePrompt({ pgn: pgnOf(line), accuracy: accuracy ?? { w: null, b: null }, moments: ctxs, counts });
+  }
+
+  async function share(text: string) {
+    const msg = await shareText(text);
+    if (msg) {
+      setToast(msg);
+      window.setTimeout(() => setToast(null), 2500);
+    }
+  }
+
+  async function explain(slot: string, prompt: string) {
+    if (!apiKey || !review) return;
+    aiAbort.current?.abort();
+    const ctrl = new AbortController();
+    aiAbort.current = ctrl;
+    setAiBusy(slot);
+    setAiError(null);
+    try {
+      const text = await askClaude(apiKey, prompt, ctrl.signal);
+      setExplanations(await saveExplanation(review.key, slot, text));
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === 'AbortError')) setAiError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (aiAbort.current === ctrl) {
+        aiAbort.current = null;
+        setAiBusy(null);
+      }
+    }
+  }
+
+  // ---------- Fehler üben ----------
+
+  const practiceList = useMemo(
+    () => doneReviews.filter((r) => r.color === mySide && (r.judgement === 'blunder' || r.judgement === 'mistake') && evals[r.ply]?.best).map((r) => r.ply),
+    [doneReviews, mySide, evals],
+  );
+
+  function onPracticeMove(m: UciMove): boolean {
+    if (!practice || practicePly === null || practice.status === 'right' || practice.status === 'shown') return false;
+    const solution = evals[practicePly]?.best ?? '';
+    const chess = new Chess(fen);
+    const mv = tryMove(chess, m);
+    if (!mv) return false;
+    setPractice({ ...practice, status: toUci(mv) === solution ? 'right' : 'wrong' });
+    return false; // Brett bleibt in der Ausgangsstellung, die Lösung wird als Pfeil gezeigt
+  }
+
+  // ---------- Darstellung ----------
+
+  const arrows: { startSquare: string; endSquare: string; color: string }[] = [];
+  const arrow = (uci: string, color: string) => {
+    if (!uci) return;
+    const u = parseUci(uci);
+    arrows.push({ startSquare: u.from, endSquare: u.to, color });
+  };
+  if (practice && practicePly !== null) {
+    if (practice.status === 'right' || practice.status === 'shown') arrow(evals[practicePly]?.best ?? '', 'rgba(129,199,132,0.9)');
+  } else if (engineOn && shown?.best) {
+    arrow(shown.best, 'rgba(100,181,246,0.85)');
+  }
+  const curReview = !variation && !practice && cursor > 0 ? reviews[cursor - 1] : null;
 
   const movePairs = useMemo(() => {
-    const blackStarts = line.startFen.split(' ')[1] === 'b';
+    const blackStarts = firstColor === 'b';
     const startNo = Number(line.startFen.split(' ')[5]) || 1;
     const rows: { no: number; w?: { san: string; idx: number }; b?: { san: string; idx: number } }[] = [];
     plies.forEach((p, i) => {
@@ -174,83 +527,313 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
       else rows.push({ no, b: entry });
     });
     return rows;
-  }, [plies, line.startFen]);
+  }, [plies, line.startFen, firstColor]);
+
+  const moveButton = (e: { san: string; idx: number }) => {
+    const r = reviews[e.idx - 1];
+    const j = r?.judgement;
+    return (
+      <button type="button" className={`move${cursor === e.idx && !variation ? ' current' : ''}${j ? ` j-${j}` : ''}`} onClick={() => goTo(e.idx)} title={j ? JUDGEMENT_LABEL[j] : undefined}>
+        {e.san}
+        {j && JUDGEMENT_SYMBOL[j] && <span className="judgement">{JUDGEMENT_SYMBOL[j]}</span>}
+      </button>
+    );
+  };
+
+  const evalLabel = gameOver
+    ? gameOver
+    : storedEval
+      ? `${evalText(storedEval)} · Tiefe ${storedEval.depth}`
+      : engineOn
+        ? live
+          ? `${formatScore(live)} · Tiefe ${live.depth}${result?.done ? '' : '…'}`
+          : running
+            ? 'Partie wird analysiert…'
+            : 'Engine startet…'
+        : 'Engine aus';
+
+  const curCtx = curReview ? moveContext(cursor - 1) : null;
+  const curSlot = String(cursor - 1);
+  const curBestSan = curReview && evals[cursor - 1]?.best ? uciLineToSan(fenAt(cursor - 1), [evals[cursor - 1]!.best])[0] : null;
+  const pct = progress ? Math.round((progress.done / Math.max(1, progress.total)) * 100) : 0;
 
   return (
-    <div className="view">
+    <div className="view analysis" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       <div className="eval-bar" aria-label="Bewertung">
         <div className="eval-fill" style={{ width: `${whiteShare * 100}%` }} />
-        <span className="eval-text">
-          {gameOver ?? (engineOn ? (current ? `${formatScore(current)} · Tiefe ${current.depth}${result?.done ? '' : '…'}` : 'Engine startet…') : 'Engine aus')}
-        </span>
+        <span className="eval-text">{practice ? 'Fehler üben' : evalLabel}</span>
       </div>
-      <Board id="analysis-board" fen={fen} orientation={orientation} movable="both" onMove={onMove} lastMove={last ? { from: last.from, to: last.to } : null} arrows={engineOn ? arrows : []} />
+      <Board
+        id="analysis-board"
+        fen={fen}
+        orientation={orientation}
+        movable={practice ? (practice.status === 'solve' || practice.status === 'wrong' ? sideOfFen(fen) : 'none') : 'both'}
+        onMove={onMove}
+        lastMove={last ? { from: last.from, to: last.to } : null}
+        arrows={arrows}
+      />
       {engineError && <p className="error">{engineError}</p>}
-      {engineOn && pvSan.length > 0 && <p className="pv">{formatLine(fen, pvSan)}</p>}
 
-      <div className="controls nav-controls">
-        <button type="button" className="btn" onClick={() => setCursor(0)} disabled={cursor === 0} aria-label="Zum Anfang">
-          ⏮
-        </button>
-        <button type="button" className="btn" onClick={() => setCursor(Math.max(0, cursor - 1))} disabled={cursor === 0} aria-label="Zurück">
-          ◀
-        </button>
-        <button type="button" className="btn" onClick={() => setCursor(Math.min(plies.length, cursor + 1))} disabled={cursor >= plies.length} aria-label="Vor">
-          ▶
-        </button>
-        <button type="button" className="btn" onClick={() => setCursor(plies.length)} disabled={cursor >= plies.length} aria-label="Zum Ende">
-          ⏭
-        </button>
-        <button type="button" className="btn" onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} aria-label="Brett drehen">
-          ⇅
-        </button>
-      </div>
+      {practice && practicePly !== null ? (
+        <div className="card practice">
+          <div className="practice-head">
+            <strong>
+              Fehler üben {practice.idx + 1}/{practice.plies.length}
+            </strong>
+            <button type="button" className="btn small" onClick={() => setPractice(null)}>
+              Beenden
+            </button>
+          </div>
+          <p>
+            {sideName(sideOfFen(fen))} am Zug – finde den besten Zug. <span className="muted">In der Partie: {moveLabel(fenAt(practicePly), plies[practicePly].san)}{JUDGEMENT_SYMBOL[reviews[practicePly]?.judgement ?? 'good']}</span>
+          </p>
+          {practice.status === 'right' && <p className="status status-solved">Richtig! Das ist der beste Zug.</p>}
+          {practice.status === 'wrong' && <p className="status status-wrong">Nicht der beste Zug – versuch es noch einmal.</p>}
+          {practice.status === 'shown' && (
+            <p className="status">
+              Lösung: {uciLineToSan(fen, [evals[practicePly]?.best ?? ''])[0]} · {formatLine(fen, uciLineToSan(fen, (evals[practicePly]?.pv ?? []).slice(0, 6)))}
+            </p>
+          )}
+          <div className="controls">
+            {(practice.status === 'solve' || practice.status === 'wrong') && (
+              <button type="button" className="btn" onClick={() => setPractice({ ...practice, status: 'shown' })}>
+                Lösung zeigen
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn primary"
+              disabled={practice.idx + 1 >= practice.plies.length}
+              onClick={() => setPractice({ ...practice, idx: practice.idx + 1, status: 'solve' })}
+            >
+              Nächste Stellung
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {review && line.moves.length > 0 && (
+            <EvalGraph wins={wins} reviews={reviews} cursor={variation ? variation.base : cursor} onSelect={goTo} />
+          )}
 
-      <div className="controls">
-        <label className="toggle">
-          <input
-            type="checkbox"
-            checked={engineOn}
-            onChange={(e) => {
-              setEngineOn(e.target.checked);
-              void setSetting('analysis-engine', e.target.checked);
-            }}
-          />
-          Stockfish
-        </label>
-        <label className="select">
-          Tiefe
-          <select
-            value={depth}
-            onChange={(e) => {
-              const d = Number(e.target.value);
-              setDepth(d);
-              void setSetting('analysis-depth', d);
-            }}
-          >
-            {DEPTHS.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" className="btn" onClick={() => setLoadOpen((o) => !o)}>
-          Laden
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            setLine({ startFen: START_FEN, moves: [] });
-            setCursor(0);
-          }}
-        >
-          Neu
-        </button>
-      </div>
+          {variation ? (
+            <div className="variation-bar">
+              <span className="pv">Variante: {formatLine(fenAt(variation.base), varPlies.map((p) => p.san))}</span>
+              <button type="button" className="btn small primary" onClick={() => setVariation(null)}>
+                Zurück zur Partie
+              </button>
+            </div>
+          ) : (
+            curReview && (
+              <div className={`move-info j-${curReview.judgement}`}>
+                <div className="move-info-text">
+                  <strong>
+                    {moveLabel(fenAt(cursor - 1), plies[cursor - 1].san)}
+                    {JUDGEMENT_SYMBOL[curReview.judgement]}
+                  </strong>{' '}
+                  {JUDGEMENT_LABEL[curReview.judgement]}
+                  {curBestSan && curReview.judgement !== 'best' && <> · besser {curBestSan}</>}
+                  <span className="muted">
+                    {' '}
+                    ({evalText(evals[cursor - 1])} → {evalText(evals[cursor])})
+                  </span>
+                </div>
+                <div className="row-actions">
+                  {curCtx && (
+                    <button type="button" className="btn small" onClick={() => void share(buildMovePrompt(curCtx))}>
+                      Für Claude kopieren
+                    </button>
+                  )}
+                  {apiKey && curCtx && (
+                    <button type="button" className="btn small" disabled={aiBusy !== null} onClick={() => void explain(curSlot, buildMovePrompt(curCtx))}>
+                      {aiBusy === curSlot ? 'KI denkt…' : explanations[curSlot] ? 'Neu erklären' : 'KI erklären'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )
+          )}
+          {!variation && curReview && explanations[curSlot] && (
+            <div className="card ai-card">
+              <AiAnswer text={explanations[curSlot].text} />
+            </div>
+          )}
+          {!variation && shown && pvSan.length > 0 && engineOn && <p className="pv">{formatLine(fen, pvSan)}</p>}
+          {variation && shown && pvSan.length > 0 && <p className="pv">{formatLine(fen, pvSan)}</p>}
+        </>
+      )}
 
-      {loadOpen && (
+      {!practice && (
+        <div className="controls nav-controls">
+          <button type="button" className="btn" onClick={() => goTo(0)} disabled={cursor === 0 && !variation} aria-label="Zum Anfang">
+            ⏮
+          </button>
+          <button type="button" className="btn" onClick={prev} disabled={cursor === 0 && !variation} aria-label="Zurück">
+            ◀
+          </button>
+          <button type="button" className="btn" onClick={next} disabled={cursor >= plies.length || !!variation} aria-label="Vor">
+            ▶
+          </button>
+          <button type="button" className="btn" onClick={() => goTo(plies.length)} disabled={cursor >= plies.length && !variation} aria-label="Zum Ende">
+            ⏭
+          </button>
+          <button type="button" className="btn" onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} aria-label="Brett drehen">
+            ⇅
+          </button>
+        </div>
+      )}
+
+      {aiError && <p className="error">{aiError}</p>}
+      {toast && <p className="toast">{toast}</p>}
+
+      {!practice && movePairs.length > 0 && (
+        <ol className="move-list review-moves" ref={moveListRef}>
+          {movePairs.map((row) => (
+            <li key={`${row.no}-${row.w?.idx ?? row.b?.idx}`}>
+              <span className="move-no">{row.no}.</span>
+              {row.w ? moveButton(row.w) : <span>…</span>}
+              {row.b ? moveButton(row.b) : <span />}
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {!practice && line.moves.length > 0 && (
+        <div className="card review-card">
+          <div className="review-head">
+            <h2>Partie-Analyse</h2>
+            {accuracy && (
+              <div className="accuracy">
+                <span className="acc acc-w" title="Genauigkeit Weiß">
+                  ♔ {accuracy.w?.toFixed(0) ?? '–'} %
+                </span>
+                <span className="acc acc-b" title="Genauigkeit Schwarz">
+                  ♚ {accuracy.b?.toFixed(0) ?? '–'} %
+                </span>
+              </div>
+            )}
+          </div>
+
+          {running ? (
+            <div className="progress-row">
+              <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+                <div className="progress-fill" style={{ width: `${pct}%` }} />
+              </div>
+              <span className="muted">
+                {progress.done}/{progress.total}
+              </span>
+              <button type="button" className="btn small danger" onClick={cancelReview}>
+                Abbrechen
+              </button>
+            </div>
+          ) : (
+            !complete && (
+              <div className="controls">
+                <button type="button" className="btn primary" onClick={() => startReview()} disabled={!review}>
+                  {doneReviews.length > 0 ? 'Analyse fortsetzen' : 'Partie analysieren'} (Tiefe {reviewDepth})
+                </button>
+              </div>
+            )
+          )}
+          {reviewError && <p className="error">{reviewError}</p>}
+
+          {complete && (
+            <>
+              <table className="counts">
+                <tbody>
+                  {(['w', 'b'] as Side[]).map((s) => (
+                    <tr key={s}>
+                      <th>{sideName(s)}</th>
+                      <td className="j-inaccuracy">{counts[s].inaccuracy} ?!</td>
+                      <td className="j-mistake">{counts[s].mistake} ?</td>
+                      <td className="j-blunder">{counts[s].blunder} ??</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <h3 className="sub">Schlüsselmomente</h3>
+              {moments.length === 0 ? (
+                <p className="muted">Keine Fehler oder Patzer – stark gespielt!</p>
+              ) : (
+                <div className="moments">
+                  {moments.map((m) => (
+                    <button key={m.ply} type="button" className={`chip moment j-${m.judgement}${cursor === m.ply + 1 && !variation ? ' current' : ''}`} onClick={() => goTo(m.ply + 1)}>
+                      {moveLabel(fenAt(m.ply), plies[m.ply].san)}
+                      {JUDGEMENT_SYMBOL[m.judgement]}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="controls">
+                <button type="button" className="btn small" onClick={() => void share(gamePrompt())}>
+                  Partie für Claude kopieren
+                </button>
+                {apiKey && (
+                  <button type="button" className="btn small" disabled={aiBusy !== null} onClick={() => void explain('game', gamePrompt())}>
+                    {aiBusy === 'game' ? 'KI denkt…' : explanations.game ? 'Partie neu erklären' : 'KI: Partie erklären'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={practiceList.length === 0}
+                  onClick={() => setPractice({ plies: practiceList, idx: 0, status: 'solve' })}
+                  title={`Fehler und Patzer von ${sideName(mySide)} (Brettausrichtung)`}
+                >
+                  Meine Fehler üben ({practiceList.length})
+                </button>
+              </div>
+              {explanations.game && <AiAnswer text={explanations.game.text} />}
+            </>
+          )}
+        </div>
+      )}
+
+      {!practice && (
+        <div className="controls">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={engineOn}
+              onChange={(e) => {
+                setEngineOn(e.target.checked);
+                void setSetting('analysis-engine', e.target.checked);
+              }}
+            />
+            Stockfish
+          </label>
+          <label className="select">
+            Tiefe
+            <select
+              value={depth}
+              onChange={(e) => {
+                const d = Number(e.target.value);
+                setDepth(d);
+                void setSetting('analysis-depth', d);
+              }}
+            >
+              {DEPTHS.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="btn" onClick={() => setLoadOpen((o) => !o)}>
+            Laden
+          </button>
+          <button type="button" className="btn" onClick={() => openLine({ startFen: START_FEN, moves: [] }, 0)}>
+            Neu
+          </button>
+          <button type="button" className="btn" onClick={() => setSettingsOpen((o) => !o)} aria-label="Einstellungen">
+            ⚙
+          </button>
+        </div>
+      )}
+
+      {loadOpen && !practice && (
         <div className="card">
           <label className="block-label">
             FEN oder PGN einfügen
@@ -275,28 +858,74 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
         </div>
       )}
 
-      {movePairs.length > 0 && (
-        <ol className="move-list">
-          {movePairs.map((row) => (
-            <li key={`${row.no}-${row.w?.idx ?? row.b?.idx}`}>
-              <span className="move-no">{row.no}.</span>
-              {row.w ? (
-                <button type="button" className={`move${cursor === row.w.idx ? ' current' : ''}`} onClick={() => setCursor(row.w!.idx)}>
-                  {row.w.san}
-                </button>
-              ) : (
-                <span>…</span>
-              )}
-              {row.b ? (
-                <button type="button" className={`move${cursor === row.b.idx ? ' current' : ''}`} onClick={() => setCursor(row.b!.idx)}>
-                  {row.b.san}
-                </button>
-              ) : (
-                <span />
-              )}
-            </li>
-          ))}
-        </ol>
+      {settingsOpen && !practice && (
+        <div className="card settings">
+          <h2>Einstellungen Analyse</h2>
+          <label className="select">
+            Tiefe der Partie-Analyse
+            <select
+              value={reviewDepth}
+              onChange={(e) => {
+                const d = Number(e.target.value);
+                setReviewDepth(d);
+                void setSetting('review-depth', d);
+              }}
+            >
+              {REVIEW_DEPTHS.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                  {d === REVIEW_DEPTH_DEFAULT ? ' (Standard)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block-label">
+            Anthropic-API-Key (optional)
+            <input
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="sk-ant-…"
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+            />
+          </label>
+          <p className="muted small-text">
+            Der Schlüssel wird nur lokal auf diesem Gerät gespeichert und ausschließlich direkt an api.anthropic.com gesendet. Mit Schlüssel erklärt die KI Züge direkt in der App
+            (Kosten laufen über dein Anthropic-Konto). Ohne Schlüssel kannst du die Prompts mit „Für Claude kopieren“ teilen.
+          </p>
+          <div className="controls">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                const k = apiKeyInput.trim();
+                setApiKey(k);
+                void setSetting(API_KEY_SETTING, k);
+                setToast(k ? 'API-Key gespeichert' : 'API-Key entfernt');
+                window.setTimeout(() => setToast(null), 2500);
+              }}
+            >
+              Speichern
+            </button>
+            {apiKey && (
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => {
+                  setApiKey('');
+                  setApiKeyInput('');
+                  void setSetting(API_KEY_SETTING, '');
+                }}
+              >
+                Entfernen
+              </button>
+            )}
+          </div>
+          <p className="muted small-text">
+            Brettausrichtung: {username ? `Chess.com-Name „${username}“ erkannt.` : 'Kein Chess.com-Benutzername gespeichert.'} Partien werden aus Sicht des eigenen Spielers gezeigt.
+          </p>
+        </div>
       )}
     </div>
   );

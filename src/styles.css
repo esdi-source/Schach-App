@@ -530,6 +530,293 @@ label {
   margin-top: 10px !important;
 }
 
+/* ---------- Partie-Analyse ---------- */
+
+.analysis {
+  --j-best: #81c784;
+  --j-inaccuracy: #e6c35c;
+  --j-mistake: #f0964a;
+  --j-blunder: #ef6b6b;
+  gap: 10px;
+}
+
+.eval-graph {
+  display: block;
+  width: 100%;
+  height: 56px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.eval-graph-bg {
+  fill: #3b3f49;
+}
+
+.eval-graph-area {
+  fill: #e8eaef;
+}
+
+.eval-graph-mid {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.eval-graph-cursor {
+  stroke: var(--accent-strong);
+  stroke-width: 2;
+}
+
+.eval-graph-mark {
+  stroke-width: 2;
+  opacity: 0.85;
+}
+
+.eval-graph-mark.j-inaccuracy {
+  stroke: var(--j-inaccuracy);
+  stroke-width: 1;
+}
+
+.eval-graph-mark.j-mistake {
+  stroke: var(--j-mistake);
+}
+
+.eval-graph-mark.j-blunder {
+  stroke: var(--j-blunder);
+}
+
+.move .judgement {
+  margin-left: 1px;
+  font-weight: 700;
+}
+
+.move.j-best .judgement,
+.j-best > .move-info-text strong {
+  color: var(--j-best);
+}
+
+.move.j-inaccuracy .judgement,
+.j-inaccuracy {
+  color: var(--j-inaccuracy);
+}
+
+.move.j-mistake .judgement,
+.j-mistake {
+  color: var(--j-mistake);
+}
+
+.move.j-blunder .judgement,
+.j-blunder {
+  color: var(--j-blunder);
+}
+
+.move.current .judgement {
+  color: #fff;
+}
+
+.review-moves {
+  max-height: 132px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.move-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  color: var(--text);
+  font-size: 0.92rem;
+}
+
+.move-info.j-best,
+.move-info.j-good {
+  border-left-color: var(--j-best);
+}
+
+.move-info.j-inaccuracy {
+  border-left-color: var(--j-inaccuracy);
+}
+
+.move-info.j-mistake {
+  border-left-color: var(--j-mistake);
+}
+
+.move-info.j-blunder {
+  border-left-color: var(--j-blunder);
+}
+
+.move-info-text strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.variation-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px dashed var(--accent);
+}
+
+.review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.review-head h2 {
+  margin: 0;
+}
+
+.accuracy {
+  display: flex;
+  gap: 6px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.acc {
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.acc-w {
+  background: #eef0f4;
+  color: #16181d;
+}
+
+.acc-b {
+  background: #0d0f12;
+  border: 1px solid var(--border);
+}
+
+.progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.progress {
+  flex: 1;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent-strong);
+  transition: width 0.2s ease;
+}
+
+.counts {
+  margin: 8px 0 4px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9rem;
+}
+
+.counts th {
+  text-align: left;
+  font-weight: 600;
+  padding-right: 14px;
+}
+
+.counts td {
+  padding: 2px 10px 2px 0;
+  font-weight: 650;
+}
+
+h3.sub {
+  margin: 10px 0 6px;
+  font-size: 0.95rem;
+}
+
+.moments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.chip.moment {
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 650;
+  border: 1px solid currentColor;
+  background: transparent;
+}
+
+.chip.moment.current {
+  background: var(--surface-2);
+}
+
+.ai-card {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.ai-answer {
+  font-size: 0.93rem;
+  line-height: 1.5;
+}
+
+.ai-answer p,
+.ai-answer ul {
+  margin: 8px 0;
+}
+
+.ai-answer ul {
+  padding-left: 20px;
+}
+
+.ai-answer h3 {
+  font-size: 0.95rem;
+  margin: 10px 0 4px;
+}
+
+.toast {
+  margin: 0;
+  text-align: center;
+  font-size: 0.85rem;
+  color: var(--success);
+}
+
+.small-text {
+  font-size: 0.8rem;
+}
+
+.settings input[type='password'] {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.practice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
 /* ---------- Bottom-Navigation ---------- */
 
 .bottom-nav {
