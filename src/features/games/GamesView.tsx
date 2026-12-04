@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
+import { ArrowUpDown, ChartSpline, Cpu, Flag, Plus, Save, Trash2, Undo2, Users } from 'lucide-react';
 import { Board } from '../../components/Board';
+import { ErrorNote, Spinner } from '../../components/ui';
 import { analyse, EngineCancelled, newGame as engineNewGame } from '../../lib/engine';
 import { gameResultCode, gameResultText, parseUci, tryMove } from '../../lib/chess';
 import { deleteGame, getCurrentGame, getGames, saveGame, setCurrentGame } from '../../lib/storage';
@@ -56,7 +58,13 @@ export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
         <button type="button" role="tab" aria-selected={section === 'play'} className={section === 'play' ? 'active' : ''} onClick={() => setSection('play')}>
           Spielen
         </button>
-        <button type="button" role="tab" aria-selected={section === 'chesscom'} className={section === 'chesscom' ? 'active' : ''} onClick={() => setSection('chesscom')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === 'chesscom'}
+          className={section === 'chesscom' ? 'active' : ''}
+          onClick={() => setSection('chesscom')}
+        >
           Chess.com
         </button>
       </div>
@@ -72,8 +80,16 @@ async function getPlayedGames(): Promise<SavedGame[]> {
 }
 
 function PlayView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
-  const [setup, setSetup] = useState<GameSetup>({ mode: 'engine', playerColor: 'w', level: 3 });
-  const [active, setActive] = useState<{ id: string; setup: GameSetup; startedAt: number } | null>(null);
+  const [setup, setSetup] = useState<GameSetup>({
+    mode: 'engine',
+    playerColor: 'w',
+    level: 3,
+  });
+  const [active, setActive] = useState<{
+    id: string;
+    setup: GameSetup;
+    startedAt: number;
+  } | null>(null);
   const [chess, setChess] = useState(() => new Chess());
   const [version, setVersion] = useState(0); // erzwingt Re-Render nach Zügen
   const [thinking, setThinking] = useState(false);
@@ -100,7 +116,11 @@ function PlayView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
         } catch {
           return;
         }
-        const s: GameSetup = { mode: current.mode === 'local' ? 'local' : 'engine', playerColor: current.playerColor ?? 'w', level: current.engineLevel ?? 3 };
+        const s: GameSetup = {
+          mode: current.mode === 'local' ? 'local' : 'engine',
+          playerColor: current.playerColor ?? 'w',
+          level: current.engineLevel ?? 3,
+        };
         setSetup(s);
         setChess(c);
         setActive({ id: current.id, setup: s, startedAt: current.createdAt });
@@ -253,29 +273,64 @@ function PlayView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
   return (
     <>
       {!active ? (
-        <div className="card">
+        <div className="card setup">
           <h2>Neue Partie</h2>
-          <div className="segmented" role="radiogroup" aria-label="Modus">
-            <button type="button" className={setup.mode === 'engine' ? 'active' : ''} onClick={() => setSetup({ ...setup, mode: 'engine' })}>
-              Gegen Stockfish
+          <div className="mode-picker" role="radiogroup" aria-label="Modus">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={setup.mode === 'engine'}
+              className={`mode-option${setup.mode === 'engine' ? ' active' : ''}`}
+              onClick={() => setSetup({ ...setup, mode: 'engine' })}
+            >
+              <Cpu size={22} strokeWidth={1.6} aria-hidden="true" />
+              <span>Gegen Stockfish</span>
             </button>
-            <button type="button" className={setup.mode === 'local' ? 'active' : ''} onClick={() => setSetup({ ...setup, mode: 'local' })}>
-              Zu zweit
+            <button
+              type="button"
+              role="radio"
+              aria-checked={setup.mode === 'local'}
+              className={`mode-option${setup.mode === 'local' ? ' active' : ''}`}
+              onClick={() => setSetup({ ...setup, mode: 'local' })}
+            >
+              <Users size={22} strokeWidth={1.6} aria-hidden="true" />
+              <span>Zu zweit</span>
             </button>
           </div>
           {setup.mode === 'engine' && (
             <>
-              <div className="segmented" role="radiogroup" aria-label="Farbe">
-                <button type="button" className={setup.playerColor === 'w' ? 'active' : ''} onClick={() => setSetup({ ...setup, playerColor: 'w' })}>
-                  Weiß
-                </button>
-                <button type="button" className={setup.playerColor === 'b' ? 'active' : ''} onClick={() => setSetup({ ...setup, playerColor: 'b' })}>
-                  Schwarz
-                </button>
+              <div className="field">
+                <span className="field-label">Deine Farbe</span>
+                <div className="segmented" role="radiogroup" aria-label="Farbe">
+                  <button type="button" className={setup.playerColor === 'w' ? 'active' : ''} onClick={() => setSetup({ ...setup, playerColor: 'w' })}>
+                    <span className="side-swatch white" aria-hidden="true" />
+                    Weiß
+                  </button>
+                  <button type="button" className={setup.playerColor === 'b' ? 'active' : ''} onClick={() => setSetup({ ...setup, playerColor: 'b' })}>
+                    <span className="side-swatch black" aria-hidden="true" />
+                    Schwarz
+                  </button>
+                </div>
               </div>
-              <label className="slider">
-                Stufe {setup.level}
-                <input type="range" min={1} max={LEVELS.length} value={setup.level} onChange={(e) => setSetup({ ...setup, level: Number(e.target.value) })} />
+              <label className="slider field">
+                <span className="field-row">
+                  <span className="field-label">Spielstärke</span>
+                  <span className="num">
+                    Stufe {setup.level} von {LEVELS.length}
+                  </span>
+                </span>
+                <input
+                  type="range"
+                  min={1}
+                  max={LEVELS.length}
+                  value={setup.level}
+                  style={
+                    {
+                      '--fill': `${((setup.level - 1) / (LEVELS.length - 1)) * 100}%`,
+                    } as React.CSSProperties
+                  }
+                  onChange={(e) => setSetup({ ...setup, level: Number(e.target.value) })}
+                />
               </label>
             </>
           )}
@@ -286,29 +341,54 @@ function PlayView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
       ) : (
         <>
           <div className="info-row">
-            <span className="chip">{active.setup.mode === 'engine' ? `Stockfish · Stufe ${active.setup.level}` : 'Zu zweit'}</span>
-            <span className="status">{resultText ?? (thinking ? 'Stockfish denkt…' : `${chess.turn() === 'w' ? 'Weiß' : 'Schwarz'} am Zug${chess.isCheck() ? ' – Schach!' : ''}`)}</span>
+            <span className="chip">
+              {active.setup.mode === 'engine' ? (
+                <>
+                  <Cpu size={14} aria-hidden="true" /> Stockfish, Stufe <span className="num">{active.setup.level}</span>
+                </>
+              ) : (
+                <>
+                  <Users size={14} aria-hidden="true" /> Zu zweit
+                </>
+              )}
+            </span>
+            <span className={`status${resultText ? ' status-result' : ''}${!resultText && chess.isCheck() ? ' status-check' : ''}`} role="status">
+              {thinking && !resultText && <Spinner size={14} />}
+              {resultText ?? (thinking ? 'Stockfish denkt…' : `${chess.turn() === 'w' ? 'Weiß' : 'Schwarz'} am Zug${chess.isCheck() ? ' – Schach!' : ''}`)}
+            </span>
           </div>
-          <Board id="game-board" fen={fen} orientation={orientation} movable={movable} onMove={onMove} lastMove={last ? { from: last.from, to: last.to } : null} />
-          {engineError && <p className="error">{engineError}</p>}
-          <div className="controls">
-            <button type="button" className="btn" onClick={undo} disabled={history.length === 0}>
-              Zurück
+          <Board
+            id="game-board"
+            fen={fen}
+            orientation={orientation}
+            movable={movable}
+            onMove={onMove}
+            lastMove={last ? { from: last.from, to: last.to } : null}
+          />
+          {engineError && <ErrorNote>{engineError}</ErrorNote>}
+          <div className="toolbar">
+            <button type="button" className="tool" onClick={undo} disabled={history.length === 0}>
+              <Undo2 size={20} aria-hidden="true" />
+              <span>Zurück</span>
             </button>
-            <button type="button" className="btn" onClick={() => setFlipped((f) => !f)}>
-              Drehen
+            <button type="button" className="tool" onClick={() => setFlipped((f) => !f)}>
+              <ArrowUpDown size={20} aria-hidden="true" />
+              <span>Drehen</span>
             </button>
             {!over && (
-              <button type="button" className="btn" onClick={resign}>
-                Aufgeben
+              <button type="button" className="tool" onClick={resign}>
+                <Flag size={20} aria-hidden="true" />
+                <span>Aufgeben</span>
               </button>
             )}
-            <button type="button" className="btn" onClick={() => onAnalyse(buildPgn(chess, active.setup, active.startedAt))}>
-              Analysieren
+            <button type="button" className="tool" onClick={() => onAnalyse(buildPgn(chess, active.setup, active.startedAt))}>
+              <ChartSpline size={20} aria-hidden="true" />
+              <span>Analysieren</span>
             </button>
           </div>
           <div className="controls">
             <button type="button" className="btn" onClick={saveCurrent}>
+              <Save size={18} aria-hidden="true" />
               Speichern
             </button>
             <button
@@ -320,6 +400,7 @@ function PlayView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
                 setActive(null);
               }}
             >
+              <Plus size={18} aria-hidden="true" />
               Neue Partie
             </button>
           </div>
@@ -369,7 +450,11 @@ function SavedGameRow({ game, onAnalyse, onDelete }: { game: SavedGame; onAnalys
       return { white: '?', black: '?', moves: 0 };
     }
     const h = c.getHeaders();
-    return { white: h.White ?? 'Weiß', black: h.Black ?? 'Schwarz', moves: Math.ceil(c.history().length / 2) };
+    return {
+      white: h.White ?? 'Weiß',
+      black: h.Black ?? 'Schwarz',
+      moves: Math.ceil(c.history().length / 2),
+    };
   }, [game.pgn]);
   return (
     <li>
@@ -377,16 +462,19 @@ function SavedGameRow({ game, onAnalyse, onDelete }: { game: SavedGame; onAnalys
         <strong>
           {info.white} – {info.black}
         </strong>
-        <span className="muted">
-          {game.result} · {info.moves} Züge · {new Date(game.updatedAt).toLocaleDateString('de-DE')}
+        <span className="game-sub muted">
+          <span className="num">{game.result}</span>
+          <span className="num">{info.moves} Züge</span>
+          <span className="num">{new Date(game.updatedAt).toLocaleDateString('de-DE')}</span>
         </span>
       </div>
       <div className="row-actions">
         <button type="button" className="btn small" onClick={onAnalyse}>
+          <ChartSpline size={16} aria-hidden="true" />
           Analyse
         </button>
-        <button type="button" className="btn small danger" onClick={onDelete} aria-label="Löschen">
-          ✕
+        <button type="button" className="btn small icon danger" onClick={onDelete} aria-label="Partie löschen">
+          <Trash2 size={16} aria-hidden="true" />
         </button>
       </div>
     </li>

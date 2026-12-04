@@ -25,26 +25,32 @@ interface PendingPromotion {
 }
 
 const PROMOTION_PIECES: PromotionPiece[] = ['q', 'r', 'b', 'n'];
-const PROMOTION_LABELS: Record<PromotionPiece, string> = { q: 'Dame', r: 'Turm', b: 'Läufer', n: 'Springer' };
-
-const COLORS = {
-  light: '#d7dde5',
-  dark: '#7189a4',
-  lastMove: 'rgba(255, 213, 79, 0.45)',
-  selected: 'rgba(100, 181, 246, 0.6)',
-  hint: 'rgba(129, 199, 132, 0.75)',
+const PROMOTION_LABELS: Record<PromotionPiece, string> = {
+  q: 'Dame',
+  r: 'Turm',
+  b: 'Läufer',
+  n: 'Springer',
 };
 
-export function Board({
-  fen,
-  orientation = 'white',
-  movable = 'both',
-  onMove,
-  lastMove,
-  arrows,
-  hintSquare,
-  id = 'board',
-}: BoardProps) {
+/** Holzbrett: Ahorn (hell) und Nussbaum (dunkel). Hervorhebungen bleiben bewusst gedämpft. */
+const COLORS = {
+  light: '#e6cfa3',
+  dark: '#a9794f',
+  lastMove: 'rgba(196, 186, 64, 0.48)',
+  selected: 'rgba(86, 128, 74, 0.62)',
+  target: 'rgba(38, 32, 26, 0.3)',
+  hint: 'rgba(86, 150, 74, 0.95)',
+};
+
+const NOTATION = {
+  font: "600 10px/1 'Familjen Grotesk Variable', system-ui, sans-serif",
+};
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+export function Board({ fen, orientation = 'white', movable = 'both', onMove, lastMove, arrows, hintSquare, id = 'board' }: BoardProps) {
   const chess = useMemo(() => {
     try {
       return new Chess(fen);
@@ -62,8 +68,7 @@ export function Board({
   }, [fen]);
 
   const turn = chess.turn();
-  const canMoveSide = (color: Side) =>
-    !!onMove && movable !== 'none' && color === turn && (movable === 'both' || movable === color);
+  const canMoveSide = (color: Side) => !!onMove && movable !== 'none' && color === turn && (movable === 'both' || movable === color);
 
   const legalTargets = useMemo(() => {
     if (!selected) return [];
@@ -114,8 +119,7 @@ export function Board({
     return attemptMove(sourceSquare, targetSquare);
   };
 
-  const canDragPiece: ChessboardOptions['canDragPiece'] = ({ piece }) =>
-    !promotion && canMoveSide(piece.pieceType[0] as Side);
+  const canDragPiece: ChessboardOptions['canDragPiece'] = ({ piece }) => !promotion && canMoveSide(piece.pieceType[0] as Side);
 
   const squareStyles = useMemo(() => {
     const styles: Record<string, CSSProperties> = {};
@@ -128,7 +132,10 @@ export function Board({
     }
     if (chess.isCheck()) {
       const k = findKingSquare(chess, chess.turn());
-      if (k) add(k, { background: 'radial-gradient(circle, rgba(255,40,40,0.9) 0%, rgba(255,40,40,0.45) 45%, transparent 75%)' });
+      if (k)
+        add(k, {
+          background: 'radial-gradient(circle, rgba(255,40,40,0.9) 0%, rgba(255,40,40,0.45) 45%, transparent 75%)',
+        });
     }
     if (hintSquare) add(hintSquare, { boxShadow: `inset 0 0 0 4px ${COLORS.hint}` });
     if (selected) {
@@ -137,8 +144,8 @@ export function Board({
         const capture = !!chess.get(m.to as Square) || m.flags.includes('e');
         add(m.to, {
           backgroundImage: capture
-            ? 'radial-gradient(circle, transparent 58%, rgba(20,30,45,0.45) 60%)'
-            : 'radial-gradient(circle, rgba(20,30,45,0.45) 22%, transparent 24%)',
+            ? `radial-gradient(circle, transparent 60%, ${COLORS.target} 62%, ${COLORS.target} 74%, transparent 76%)`
+            : `radial-gradient(circle, ${COLORS.target} 17%, transparent 19%)`,
         });
       }
     }
@@ -157,10 +164,27 @@ export function Board({
     squareStyles,
     arrows: arrows ?? [],
     allowDrawingArrows: false,
-    animationDurationInMs: 180,
+    animationDurationInMs: prefersReducedMotion() ? 0 : 160,
     lightSquareStyle: { backgroundColor: COLORS.light },
     darkSquareStyle: { backgroundColor: COLORS.dark },
-    boardStyle: { borderRadius: 6, overflow: 'hidden', touchAction: 'none' },
+    lightSquareNotationStyle: { color: COLORS.dark },
+    darkSquareNotationStyle: { color: COLORS.light },
+    alphaNotationStyle: {
+      font: NOTATION.font,
+      position: 'absolute',
+      bottom: 2,
+      right: 3,
+      userSelect: 'none',
+    },
+    numericNotationStyle: {
+      font: NOTATION.font,
+      position: 'absolute',
+      top: 3,
+      left: 3,
+      userSelect: 'none',
+    },
+    dropSquareStyle: { boxShadow: 'inset 0 0 0 3px rgba(38, 32, 26, 0.35)' },
+    boardStyle: { borderRadius: 2, overflow: 'hidden', touchAction: 'none' },
   };
 
   return (

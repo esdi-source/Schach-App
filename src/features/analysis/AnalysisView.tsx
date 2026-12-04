@@ -1,6 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import { Chess, validateFen } from 'chess.js';
+import {
+  ArrowUpDown,
+  ChartSpline,
+  Check,
+  ChevronFirst,
+  ChevronLast,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
+  MessageSquareText,
+  Plus,
+  Settings2,
+  Star,
+  Target,
+  X,
+} from 'lucide-react';
 import { Board } from '../../components/Board';
+import { ErrorNote, Spinner } from '../../components/ui';
 import { analyse, EngineCancelled, stopAnalysis } from '../../lib/engine';
 import { formatLine, formatScore, gameResultText, parseUci, START_FEN, toUci, tryMove, uciLineToSan } from '../../lib/chess';
 import { getSetting, setSetting } from '../../lib/storage';
@@ -76,7 +94,12 @@ function lineFromPgn(pgn: string): Line {
   const startFen = verbose[0]?.before ?? chess.fen();
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(chess.getHeaders())) if (v) headers[k] = v;
-  return { startFen, moves: verbose.map((m) => toUci(m)), headers, locked: true };
+  return {
+    startFen,
+    moves: verbose.map((m) => toUci(m)),
+    headers,
+    locked: true,
+  };
 }
 
 function pgnOf(line: Line): string {
@@ -128,7 +151,11 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
   const [apiKey, setApiKey] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [username, setUsername] = useState('');
-  const [result, setResult] = useState<{ fen: string; r: EngineResult; done: boolean } | null>(null);
+  const [result, setResult] = useState<{
+    fen: string;
+    r: EngineResult;
+    done: boolean;
+  } | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [loadOpen, setLoadOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -136,7 +163,10 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
   const [loadError, setLoadError] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
   const [review, setReview] = useState<StoredReview | null>(null);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [explanations, setExplanations] = useState<StoredExplanations>({});
   const [aiBusy, setAiBusy] = useState<string | null>(null);
@@ -150,11 +180,20 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
   const moveListRef = useRef<HTMLOListElement | null>(null);
 
   const plies = useMemo(() => replay(line), [line]);
-  const fenAt = useCallback((pos: number) => (pos === 0 ? line.startFen : plies[pos - 1]?.fen ?? line.startFen), [line.startFen, plies]);
+  const fenAt = useCallback((pos: number) => (pos === 0 ? line.startFen : (plies[pos - 1]?.fen ?? line.startFen)), [line.startFen, plies]);
   const varPlies = useMemo(() => (variation ? replay({ startFen: fenAt(variation.base), moves: variation.moves }) : []), [variation, fenAt]);
   const practicePly = practice ? practice.plies[practice.idx] : null;
   const fen = practicePly !== null ? fenAt(practicePly) : variation && varPlies.length ? varPlies[varPlies.length - 1].fen : fenAt(cursor);
-  const last = practicePly !== null ? (practicePly > 0 ? plies[practicePly - 1] : null) : variation && varPlies.length ? varPlies[varPlies.length - 1] : cursor > 0 ? plies[cursor - 1] : null;
+  const last =
+    practicePly !== null
+      ? practicePly > 0
+        ? plies[practicePly - 1]
+        : null
+      : variation && varPlies.length
+        ? varPlies[varPlies.length - 1]
+        : cursor > 0
+          ? plies[cursor - 1]
+          : null;
   const gameOver = useMemo(() => gameResultText(new Chess(fen)), [fen]);
   const firstColor = sideOfFen(line.startFen);
   const running = progress !== null;
@@ -173,7 +212,12 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
       if (!seedPgn) {
         const saved = await getSetting<(Line & { cursor: number }) | null>('analysis-line', null);
         if (saved) {
-          setLine({ startFen: saved.startFen, moves: saved.moves, headers: saved.headers, locked: saved.locked });
+          setLine({
+            startFen: saved.startFen,
+            moves: saved.moves,
+            headers: saved.headers,
+            locked: saved.locked,
+          });
           setCursor(saved.cursor);
         }
       }
@@ -296,7 +340,10 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
   const accuracy = useMemo(() => (complete ? gameAccuracy(doneReviews) : null), [complete, doneReviews]);
   const moments = useMemo(() => keyMoments(doneReviews), [doneReviews]);
   const counts = useMemo(() => {
-    const c = { w: { inaccuracy: 0, mistake: 0, blunder: 0 }, b: { inaccuracy: 0, mistake: 0, blunder: 0 } };
+    const c = {
+      w: { inaccuracy: 0, mistake: 0, blunder: 0 },
+      b: { inaccuracy: 0, mistake: 0, blunder: 0 },
+    };
     for (const r of doneReviews) if (r.judgement === 'inaccuracy' || r.judgement === 'mistake' || r.judgement === 'blunder') c[r.color][r.judgement]++;
     return c;
   }, [doneReviews]);
@@ -305,7 +352,7 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
 
   // ---------- Live-Engine ----------
 
-  const storedEval = !variation && practicePly === null ? evals[cursor] ?? null : null;
+  const storedEval = !variation && practicePly === null ? (evals[cursor] ?? null) : null;
 
   useEffect(() => {
     if (running || practicePly !== null) return; // Partie-Analyse bzw. Puzzle nutzt die Engine
@@ -372,10 +419,16 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     return () => window.removeEventListener('keydown', onKey);
   }, [prev, next]);
 
-  // Aktuellen Zug in der Zugliste sichtbar halten
+  // Aktuellen Zug in der Zugliste sichtbar halten. Nur die Liste selbst scrollen:
+  // scrollIntoView würde auch die Seite bewegen und das Brett beim Durchklicken wegschieben.
   useEffect(() => {
-    const el = moveListRef.current?.querySelector<HTMLElement>('.move.current');
-    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const list = moveListRef.current;
+    const el = list?.querySelector<HTMLElement>('.move.current');
+    if (!list || !el) return;
+    const lr = list.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    if (er.top < lr.top) list.scrollTop -= lr.top - er.top + 4;
+    else if (er.bottom > lr.bottom) list.scrollTop += er.bottom - lr.bottom + 4;
   }, [cursor]);
 
   function onTouchStart(e: TouchEvent) {
@@ -446,12 +499,25 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     const r = reviews[ply];
     const before = evals[ply];
     if (!r || !before) return null;
-    return { pgn: pgnOf(line), fenBefore: fenAt(ply), fenAfter: fenAt(ply + 1), san: plies[ply].san, review: r, before, after: evals[ply + 1] ?? null };
+    return {
+      pgn: pgnOf(line),
+      fenBefore: fenAt(ply),
+      fenAfter: fenAt(ply + 1),
+      san: plies[ply].san,
+      review: r,
+      before,
+      after: evals[ply + 1] ?? null,
+    };
   }
 
   function gamePrompt(): string {
     const ctxs = moments.map((m) => moveContext(m.ply)).filter((c): c is MoveContext => !!c);
-    return buildGamePrompt({ pgn: pgnOf(line), accuracy: accuracy ?? { w: null, b: null }, moments: ctxs, counts });
+    return buildGamePrompt({
+      pgn: pgnOf(line),
+      accuracy: accuracy ?? { w: null, b: null },
+      moments: ctxs,
+      counts,
+    });
   }
 
   async function share(text: string) {
@@ -495,7 +561,10 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     const chess = new Chess(fen);
     const mv = tryMove(chess, m);
     if (!mv) return false;
-    setPractice({ ...practice, status: toUci(mv) === solution ? 'right' : 'wrong' });
+    setPractice({
+      ...practice,
+      status: toUci(mv) === solution ? 'right' : 'wrong',
+    });
     return false; // Brett bleibt in der Ausgangsstellung, die Lösung wird als Pfeil gezeigt
   }
 
@@ -508,16 +577,20 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     arrows.push({ startSquare: u.from, endSquare: u.to, color });
   };
   if (practice && practicePly !== null) {
-    if (practice.status === 'right' || practice.status === 'shown') arrow(evals[practicePly]?.best ?? '', 'rgba(129,199,132,0.9)');
+    if (practice.status === 'right' || practice.status === 'shown') arrow(evals[practicePly]?.best ?? '', 'rgba(70,140,60,0.9)');
   } else if (engineOn && shown?.best) {
-    arrow(shown.best, 'rgba(100,181,246,0.85)');
+    arrow(shown.best, 'rgba(52,92,48,0.78)');
   }
   const curReview = !variation && !practice && cursor > 0 ? reviews[cursor - 1] : null;
 
   const movePairs = useMemo(() => {
     const blackStarts = firstColor === 'b';
     const startNo = Number(line.startFen.split(' ')[5]) || 1;
-    const rows: { no: number; w?: { san: string; idx: number }; b?: { san: string; idx: number } }[] = [];
+    const rows: {
+      no: number;
+      w?: { san: string; idx: number };
+      b?: { san: string; idx: number };
+    }[] = [];
     plies.forEach((p, i) => {
       const plyFromWhite = i + (blackStarts ? 1 : 0);
       const no = startNo + Math.floor(plyFromWhite / 2);
@@ -533,24 +606,35 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     const r = reviews[e.idx - 1];
     const j = r?.judgement;
     return (
-      <button type="button" className={`move${cursor === e.idx && !variation ? ' current' : ''}${j ? ` j-${j}` : ''}`} onClick={() => goTo(e.idx)} title={j ? JUDGEMENT_LABEL[j] : undefined}>
+      <button
+        type="button"
+        className={`move${cursor === e.idx && !variation ? ' current' : ''}${j ? ` j-${j}` : ''}`}
+        onClick={() => goTo(e.idx)}
+        title={j ? JUDGEMENT_LABEL[j] : undefined}
+      >
         {e.san}
-        {j && JUDGEMENT_SYMBOL[j] && <span className="judgement">{JUDGEMENT_SYMBOL[j]}</span>}
+        {j === 'best' ? (
+          <Star className="judgement best-mark" size={10} fill="currentColor" strokeWidth={0} aria-label={JUDGEMENT_LABEL.best} />
+        ) : (
+          j && JUDGEMENT_SYMBOL[j] && <span className="judgement">{JUDGEMENT_SYMBOL[j]}</span>
+        )}
       </button>
     );
   };
 
-  const evalLabel = gameOver
-    ? gameOver
+  // Bewertung (groß) und Zusatzinfo (klein) getrennt, statt sie mit Trennpunkt zu verketten.
+  const [evalMain, evalSub]: [string, string] = gameOver
+    ? [gameOver, '']
     : storedEval
-      ? `${evalText(storedEval)} · Tiefe ${storedEval.depth}`
+      ? [evalText(storedEval), `Tiefe ${storedEval.depth}`]
       : engineOn
         ? live
-          ? `${formatScore(live)} · Tiefe ${live.depth}${result?.done ? '' : '…'}`
+          ? [formatScore(live), `Tiefe ${live.depth}${result?.done ? '' : '…'}`]
           : running
-            ? 'Partie wird analysiert…'
-            : 'Engine startet…'
-        : 'Engine aus';
+            ? ['', 'Partie wird analysiert…']
+            : ['', 'Engine startet…']
+        : ['', 'Engine aus'];
+  const evalPending = engineOn && !gameOver && !storedEval && !live;
 
   const curCtx = curReview ? moveContext(cursor - 1) : null;
   const curSlot = String(cursor - 1);
@@ -559,39 +643,95 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
 
   return (
     <div className="view analysis" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-      <div className="eval-bar" aria-label="Bewertung">
-        <div className="eval-fill" style={{ width: `${whiteShare * 100}%` }} />
-        <span className="eval-text">{practice ? 'Fehler üben' : evalLabel}</span>
+      <div className="eval-head" aria-live="polite">
+        {practice ? (
+          <span className="eval-text">
+            <Target size={18} aria-hidden="true" /> Fehler üben
+          </span>
+        ) : (
+          <>
+            <span className="eval-text">{evalMain || (evalPending && <Spinner size={16} />)}</span>
+            <span className="eval-sub">{evalSub}</span>
+          </>
+        )}
       </div>
-      <Board
-        id="analysis-board"
-        fen={fen}
-        orientation={orientation}
-        movable={practice ? (practice.status === 'solve' || practice.status === 'wrong' ? sideOfFen(fen) : 'none') : 'both'}
-        onMove={onMove}
-        lastMove={last ? { from: last.from, to: last.to } : null}
-        arrows={arrows}
-      />
-      {engineError && <p className="error">{engineError}</p>}
+      <div className={`board-with-eval${orientation === 'black' ? ' flipped' : ''}`}>
+        <div
+          className="eval-bar"
+          role="meter"
+          aria-label="Gewinnchance Weiß"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(whiteShare * 100)}
+        >
+          <div className="eval-fill" style={{ height: `${whiteShare * 100}%` }} />
+        </div>
+        <Board
+          id="analysis-board"
+          fen={fen}
+          orientation={orientation}
+          movable={practice ? (practice.status === 'solve' || practice.status === 'wrong' ? sideOfFen(fen) : 'none') : 'both'}
+          onMove={onMove}
+          lastMove={last ? { from: last.from, to: last.to } : null}
+          arrows={arrows}
+        />
+      </div>
+      {engineError && <ErrorNote>{engineError}</ErrorNote>}
+
+      {!practice && (
+        <div className="controls nav-controls">
+          <button type="button" className="btn" onClick={() => goTo(0)} disabled={cursor === 0 && !variation} aria-label="Zum Anfang">
+            <ChevronFirst size={22} aria-hidden="true" />
+          </button>
+          <button type="button" className="btn step" onClick={prev} disabled={cursor === 0 && !variation} aria-label="Zurück">
+            <ChevronLeft size={26} aria-hidden="true" />
+          </button>
+          <button type="button" className="btn step" onClick={next} disabled={cursor >= plies.length || !!variation} aria-label="Vor">
+            <ChevronRight size={26} aria-hidden="true" />
+          </button>
+          <button type="button" className="btn" onClick={() => goTo(plies.length)} disabled={cursor >= plies.length && !variation} aria-label="Zum Ende">
+            <ChevronLast size={22} aria-hidden="true" />
+          </button>
+          <button type="button" className="btn" onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} aria-label="Brett drehen">
+            <ArrowUpDown size={20} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {practice && practicePly !== null ? (
         <div className="card practice">
           <div className="practice-head">
             <strong>
-              Fehler üben {practice.idx + 1}/{practice.plies.length}
+              Stellung <span className="num">{practice.idx + 1}</span> von <span className="num">{practice.plies.length}</span>
             </strong>
             <button type="button" className="btn small" onClick={() => setPractice(null)}>
+              <X size={16} aria-hidden="true" />
               Beenden
             </button>
           </div>
           <p>
-            {sideName(sideOfFen(fen))} am Zug – finde den besten Zug. <span className="muted">In der Partie: {moveLabel(fenAt(practicePly), plies[practicePly].san)}{JUDGEMENT_SYMBOL[reviews[practicePly]?.judgement ?? 'good']}</span>
+            {sideName(sideOfFen(fen))} am Zug – finde den besten Zug.{' '}
+            <span className="muted">
+              In der Partie: {moveLabel(fenAt(practicePly), plies[practicePly].san)}
+              {JUDGEMENT_SYMBOL[reviews[practicePly]?.judgement ?? 'good']}
+            </span>
           </p>
-          {practice.status === 'right' && <p className="status status-solved">Richtig! Das ist der beste Zug.</p>}
-          {practice.status === 'wrong' && <p className="status status-wrong">Nicht der beste Zug – versuch es noch einmal.</p>}
+          {practice.status === 'right' && (
+            <p className="status status-solved">
+              <Check size={16} strokeWidth={2.5} aria-hidden="true" />
+              Richtig! Das ist der beste Zug.
+            </p>
+          )}
+          {practice.status === 'wrong' && (
+            <p className="status status-wrong">
+              <X size={16} strokeWidth={2.5} aria-hidden="true" />
+              Nicht der beste Zug – versuch es noch einmal.
+            </p>
+          )}
           {practice.status === 'shown' && (
             <p className="status">
-              Lösung: {uciLineToSan(fen, [evals[practicePly]?.best ?? ''])[0]} · {formatLine(fen, uciLineToSan(fen, (evals[practicePly]?.pv ?? []).slice(0, 6)))}
+              Lösung: {uciLineToSan(fen, [evals[practicePly]?.best ?? ''])[0]} ·{' '}
+              {formatLine(fen, uciLineToSan(fen, (evals[practicePly]?.pv ?? []).slice(0, 6)))}
             </p>
           )}
           <div className="controls">
@@ -604,7 +744,13 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
               type="button"
               className="btn primary"
               disabled={practice.idx + 1 >= practice.plies.length}
-              onClick={() => setPractice({ ...practice, idx: practice.idx + 1, status: 'solve' })}
+              onClick={() =>
+                setPractice({
+                  ...practice,
+                  idx: practice.idx + 1,
+                  status: 'solve',
+                })
+              }
             >
               Nächste Stellung
             </button>
@@ -612,13 +758,17 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
         </div>
       ) : (
         <>
-          {review && line.moves.length > 0 && (
-            <EvalGraph wins={wins} reviews={reviews} cursor={variation ? variation.base : cursor} onSelect={goTo} />
-          )}
+          {review && line.moves.length > 0 && <EvalGraph wins={wins} reviews={reviews} cursor={variation ? variation.base : cursor} onSelect={goTo} />}
 
           {variation ? (
             <div className="variation-bar">
-              <span className="pv">Variante: {formatLine(fenAt(variation.base), varPlies.map((p) => p.san))}</span>
+              <span className="pv">
+                Variante:{' '}
+                {formatLine(
+                  fenAt(variation.base),
+                  varPlies.map((p) => p.san),
+                )}
+              </span>
               <button type="button" className="btn small primary" onClick={() => setVariation(null)}>
                 Zurück zur Partie
               </button>
@@ -627,25 +777,33 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
             curReview && (
               <div className={`move-info j-${curReview.judgement}`}>
                 <div className="move-info-text">
-                  <strong>
-                    {moveLabel(fenAt(cursor - 1), plies[cursor - 1].san)}
-                    {JUDGEMENT_SYMBOL[curReview.judgement]}
-                  </strong>{' '}
-                  {JUDGEMENT_LABEL[curReview.judgement]}
-                  {curBestSan && curReview.judgement !== 'best' && <> · besser {curBestSan}</>}
-                  <span className="muted">
-                    {' '}
-                    ({evalText(evals[cursor - 1])} → {evalText(evals[cursor])})
+                  <span className="move-info-title">
+                    <strong>
+                      {moveLabel(fenAt(cursor - 1), plies[cursor - 1].san)}
+                      {curReview.judgement !== 'best' && JUDGEMENT_SYMBOL[curReview.judgement]}
+                    </strong>
+                    <span className="move-info-verdict">
+                      {curReview.judgement === 'best' && <Star size={12} fill="currentColor" strokeWidth={0} aria-hidden="true" />}
+                      {JUDGEMENT_LABEL[curReview.judgement]}
+                    </span>
+                  </span>
+                  <span className="move-info-detail muted num">
+                    {curBestSan && curReview.judgement !== 'best' && <span className="better">Besser {curBestSan}</span>}
+                    <span>
+                      {evalText(evals[cursor - 1])} → {evalText(evals[cursor])}
+                    </span>
                   </span>
                 </div>
                 <div className="row-actions">
                   {curCtx && (
                     <button type="button" className="btn small" onClick={() => void share(buildMovePrompt(curCtx))}>
+                      <Copy size={16} aria-hidden="true" />
                       Für Claude kopieren
                     </button>
                   )}
                   {apiKey && curCtx && (
                     <button type="button" className="btn small" disabled={aiBusy !== null} onClick={() => void explain(curSlot, buildMovePrompt(curCtx))}>
+                      {aiBusy === curSlot ? <Spinner size={16} /> : <MessageSquareText size={16} aria-hidden="true" />}
                       {aiBusy === curSlot ? 'KI denkt…' : explanations[curSlot] ? 'Neu erklären' : 'KI erklären'}
                     </button>
                   )}
@@ -663,28 +821,13 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
         </>
       )}
 
-      {!practice && (
-        <div className="controls nav-controls">
-          <button type="button" className="btn" onClick={() => goTo(0)} disabled={cursor === 0 && !variation} aria-label="Zum Anfang">
-            ⏮
-          </button>
-          <button type="button" className="btn" onClick={prev} disabled={cursor === 0 && !variation} aria-label="Zurück">
-            ◀
-          </button>
-          <button type="button" className="btn" onClick={next} disabled={cursor >= plies.length || !!variation} aria-label="Vor">
-            ▶
-          </button>
-          <button type="button" className="btn" onClick={() => goTo(plies.length)} disabled={cursor >= plies.length && !variation} aria-label="Zum Ende">
-            ⏭
-          </button>
-          <button type="button" className="btn" onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} aria-label="Brett drehen">
-            ⇅
-          </button>
-        </div>
+      {aiError && <ErrorNote>{aiError}</ErrorNote>}
+      {toast && (
+        <p className="toast" role="status">
+          <Check size={16} aria-hidden="true" />
+          {toast}
+        </p>
       )}
-
-      {aiError && <p className="error">{aiError}</p>}
-      {toast && <p className="toast">{toast}</p>}
 
       {!practice && movePairs.length > 0 && (
         <ol className="move-list review-moves" ref={moveListRef}>
@@ -705,10 +848,14 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
             {accuracy && (
               <div className="accuracy">
                 <span className="acc acc-w" title="Genauigkeit Weiß">
-                  ♔ {accuracy.w?.toFixed(0) ?? '–'} %
+                  <span className="side-swatch white" aria-hidden="true" />
+                  <span className="sr-only">Weiß </span>
+                  {accuracy.w?.toFixed(0) ?? '–'} %
                 </span>
                 <span className="acc acc-b" title="Genauigkeit Schwarz">
-                  ♚ {accuracy.b?.toFixed(0) ?? '–'} %
+                  <span className="side-swatch black" aria-hidden="true" />
+                  <span className="sr-only">Schwarz </span>
+                  {accuracy.b?.toFixed(0) ?? '–'} %
                 </span>
               </div>
             )}
@@ -719,7 +866,7 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
               <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
                 <div className="progress-fill" style={{ width: `${pct}%` }} />
               </div>
-              <span className="muted">
+              <span className="muted num">
                 {progress.done}/{progress.total}
               </span>
               <button type="button" className="btn small danger" onClick={cancelReview}>
@@ -730,12 +877,13 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
             !complete && (
               <div className="controls">
                 <button type="button" className="btn primary" onClick={() => startReview()} disabled={!review}>
+                  <ChartSpline size={18} aria-hidden="true" />
                   {doneReviews.length > 0 ? 'Analyse fortsetzen' : 'Partie analysieren'} (Tiefe {reviewDepth})
                 </button>
               </div>
             )
           )}
-          {reviewError && <p className="error">{reviewError}</p>}
+          {reviewError && <ErrorNote>{reviewError}</ErrorNote>}
 
           {complete && (
             <>
@@ -743,7 +891,10 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
                 <tbody>
                   {(['w', 'b'] as Side[]).map((s) => (
                     <tr key={s}>
-                      <th>{sideName(s)}</th>
+                      <th>
+                        <span className={`side-swatch ${s === 'w' ? 'white' : 'black'}`} aria-hidden="true" />
+                        {sideName(s)}
+                      </th>
                       <td className="j-inaccuracy">{counts[s].inaccuracy} ?!</td>
                       <td className="j-mistake">{counts[s].mistake} ?</td>
                       <td className="j-blunder">{counts[s].blunder} ??</td>
@@ -758,7 +909,12 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
               ) : (
                 <div className="moments">
                   {moments.map((m) => (
-                    <button key={m.ply} type="button" className={`chip moment j-${m.judgement}${cursor === m.ply + 1 && !variation ? ' current' : ''}`} onClick={() => goTo(m.ply + 1)}>
+                    <button
+                      key={m.ply}
+                      type="button"
+                      className={`chip moment j-${m.judgement}${cursor === m.ply + 1 && !variation ? ' current' : ''}`}
+                      onClick={() => goTo(m.ply + 1)}
+                    >
                       {moveLabel(fenAt(m.ply), plies[m.ply].san)}
                       {JUDGEMENT_SYMBOL[m.judgement]}
                     </button>
@@ -768,10 +924,12 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
 
               <div className="controls">
                 <button type="button" className="btn small" onClick={() => void share(gamePrompt())}>
+                  <Copy size={16} aria-hidden="true" />
                   Partie für Claude kopieren
                 </button>
                 {apiKey && (
                   <button type="button" className="btn small" disabled={aiBusy !== null} onClick={() => void explain('game', gamePrompt())}>
+                    {aiBusy === 'game' ? <Spinner size={16} /> : <MessageSquareText size={16} aria-hidden="true" />}
                     {aiBusy === 'game' ? 'KI denkt…' : explanations.game ? 'Partie neu erklären' : 'KI: Partie erklären'}
                   </button>
                 )}
@@ -779,9 +937,16 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
                   type="button"
                   className="btn small"
                   disabled={practiceList.length === 0}
-                  onClick={() => setPractice({ plies: practiceList, idx: 0, status: 'solve' })}
+                  onClick={() =>
+                    setPractice({
+                      plies: practiceList,
+                      idx: 0,
+                      status: 'solve',
+                    })
+                  }
                   title={`Fehler und Patzer von ${sideName(mySide)} (Brettausrichtung)`}
                 >
+                  <Target size={16} aria-hidden="true" />
                   Meine Fehler üben ({practiceList.length})
                 </button>
               </div>
@@ -792,7 +957,7 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
       )}
 
       {!practice && (
-        <div className="controls">
+        <div className="controls analysis-tools">
           <label className="toggle">
             <input
               type="checkbox"
@@ -821,14 +986,22 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
               ))}
             </select>
           </label>
-          <button type="button" className="btn" onClick={() => setLoadOpen((o) => !o)}>
+          <button type="button" className={`btn${loadOpen ? ' pressed' : ''}`} aria-expanded={loadOpen} onClick={() => setLoadOpen((o) => !o)}>
+            <ClipboardPaste size={18} aria-hidden="true" />
             Laden
           </button>
           <button type="button" className="btn" onClick={() => openLine({ startFen: START_FEN, moves: [] }, 0)}>
+            <Plus size={18} aria-hidden="true" />
             Neu
           </button>
-          <button type="button" className="btn" onClick={() => setSettingsOpen((o) => !o)} aria-label="Einstellungen">
-            ⚙
+          <button
+            type="button"
+            className={`btn icon${settingsOpen ? ' pressed' : ''}`}
+            aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen((o) => !o)}
+            aria-label="Einstellungen"
+          >
+            <Settings2 size={20} aria-hidden="true" />
           </button>
         </div>
       )}
@@ -839,7 +1012,7 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
             FEN oder PGN einfügen
             <textarea rows={4} value={input} onChange={(e) => setInput(e.target.value)} spellCheck={false} />
           </label>
-          {loadError && <p className="error">{loadError}</p>}
+          {loadError && <ErrorNote>{loadError}</ErrorNote>}
           <div className="controls">
             <button type="button" className="btn primary" onClick={load}>
               Übernehmen
@@ -851,6 +1024,7 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
                 void navigator.clipboard?.writeText(fen);
               }}
             >
+              <Copy size={18} aria-hidden="true" />
               FEN kopieren
             </button>
           </div>
@@ -891,8 +1065,8 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
             />
           </label>
           <p className="muted small-text">
-            Der Schlüssel wird nur lokal auf diesem Gerät gespeichert und ausschließlich direkt an api.anthropic.com gesendet. Mit Schlüssel erklärt die KI Züge direkt in der App
-            (Kosten laufen über dein Anthropic-Konto). Ohne Schlüssel kannst du die Prompts mit „Für Claude kopieren“ teilen.
+            Der Schlüssel wird nur lokal auf diesem Gerät gespeichert und ausschließlich direkt an api.anthropic.com gesendet. Mit Schlüssel erklärt die KI Züge
+            direkt in der App (Kosten laufen über dein Anthropic-Konto). Ohne Schlüssel kannst du die Prompts mit „Für Claude kopieren“ teilen.
           </p>
           <div className="controls">
             <button
@@ -923,7 +1097,8 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
             )}
           </div>
           <p className="muted small-text">
-            Brettausrichtung: {username ? `Chess.com-Name „${username}“ erkannt.` : 'Kein Chess.com-Benutzername gespeichert.'} Partien werden aus Sicht des eigenen Spielers gezeigt.
+            Brettausrichtung: {username ? `Chess.com-Name „${username}“ erkannt.` : 'Kein Chess.com-Benutzername gespeichert.'} Partien werden aus Sicht des
+            eigenen Spielers gezeigt.
           </p>
         </div>
       )}

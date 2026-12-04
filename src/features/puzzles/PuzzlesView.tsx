@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronRight, ExternalLink, Eye, Flame, Lightbulb, PackageOpen, RotateCcw, Upload, X } from 'lucide-react';
 import { Board } from '../../components/Board';
+import { BoardSkeleton, EmptyState } from '../../components/ui';
 import { addPuzzles, clearPuzzles, getPuzzleProgress, getPuzzles, getSetting, recordPuzzleAttempt, setSetting } from '../../lib/storage';
 import type { Puzzle, PuzzleAttempt, UciMove } from '../../lib/types';
 import { importPuzzleFile } from './importPuzzles';
@@ -53,7 +55,10 @@ export function PuzzlesView() {
   const [puzzle, setPuzzle] = useState<Puzzle | null>(null);
   const [pos, setPos] = useState<PuzzlePosition | null>(null);
   const [status, setStatus] = useState<Status>('searching');
-  const [wrongMove, setWrongMove] = useState<{ fen: string; move: PlayedMove } | null>(null);
+  const [wrongMove, setWrongMove] = useState<{
+    fen: string;
+    move: PlayedMove;
+  } | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [lastDelta, setLastDelta] = useState<number | null>(null);
@@ -140,7 +145,12 @@ export function PuzzlesView() {
         effectiveSource === 'lichess'
           ? await source.current!.pick(opts)
           : pickCandidate(
-              (imported ?? []).map((p) => ({ id: p.id, rating: p.rating, themes: p.themes, raw: p })),
+              (imported ?? []).map((p) => ({
+                id: p.id,
+                rating: p.rating,
+                themes: p.themes,
+                raw: p,
+              })),
               opts,
             );
     } catch {
@@ -256,7 +266,10 @@ export function PuzzlesView() {
 
   const stats = useMemo(() => {
     const vals = Object.values(progress);
-    return { attempted: vals.length, solved: vals.filter((v) => v.solved).length };
+    return {
+      attempted: vals.length,
+      solved: vals.filter((v) => v.solved).length,
+    };
   }, [progress]);
 
   // ---------- Darstellung ----------
@@ -264,7 +277,7 @@ export function PuzzlesView() {
   if (!ready || index === undefined || imported === null) {
     return (
       <div className="view">
-        <p className="muted center">Lade Puzzles…</p>
+        <BoardSkeleton label="Puzzles werden geladen" />
       </div>
     );
   }
@@ -296,22 +309,25 @@ export function PuzzlesView() {
   if (!effectiveSource) {
     return (
       <div className="view">
-        <div className="card puzzle-empty">
-          <h2>Noch keine Puzzles da</h2>
-          <p>
-            Die Lichess-Puzzles werden gerade vorbereitet und stehen hier bald automatisch bereit. Schau einfach etwas später noch
-            einmal vorbei.
-          </p>
+        <EmptyState
+          icon={PackageOpen}
+          title="Noch keine Puzzles da"
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => void retryLoad()}>
+                <RotateCcw size={18} aria-hidden="true" />
+                Erneut prüfen
+              </button>
+              <button type="button" className="btn primary" onClick={() => setShowImport(true)}>
+                <Upload size={18} aria-hidden="true" />
+                Puzzles importieren
+              </button>
+            </>
+          }
+        >
+          <p>Die Lichess-Puzzles werden gerade vorbereitet und stehen hier bald automatisch bereit.</p>
           <p className="muted">Bis dahin kannst du eigene Puzzles (Lichess-CSV oder JSON) importieren.</p>
-          <div className="controls">
-            <button type="button" className="btn" onClick={() => void retryLoad()}>
-              Erneut prüfen
-            </button>
-            <button type="button" className="btn primary" onClick={() => setShowImport(true)}>
-              Puzzles importieren
-            </button>
-          </div>
-        </div>
+        </EmptyState>
         {showImport && (
           <PuzzleImport
             count={imported.length}
@@ -330,7 +346,15 @@ export function PuzzlesView() {
   const solver = puzzle ? solverColor(puzzle) : 'w';
   const shownFen = wrongMove?.fen ?? pos?.fen ?? '';
   const shownLast = wrongMove?.move ?? pos?.lastMove ?? null;
-  const arrows = wrongMove ? [{ startSquare: wrongMove.move.from, endSquare: wrongMove.move.to, color: 'rgba(239,83,80,0.9)' }] : [];
+  const arrows = wrongMove
+    ? [
+        {
+          startSquare: wrongMove.move.from,
+          endSquare: wrongMove.move.to,
+          color: 'rgba(239,83,80,0.9)',
+        },
+      ]
+    : [];
   const finished = status === 'solved' || status === 'revealed';
 
   const statusText: Record<Status, string> = {
@@ -339,7 +363,7 @@ export function PuzzlesView() {
     opponent: 'Gegner zieht…',
     playing: `${solver === 'w' ? 'Weiß' : 'Schwarz'} am Zug – finde den besten Zug`,
     wrong: 'Falsch – versuch es nochmal',
-    solved: failed ? 'Gelöst (mit Fehler)' : 'Richtig gelöst! 🎉',
+    solved: failed ? 'Gelöst (mit Fehler)' : 'Richtig gelöst!',
     revealing: 'Lösung wird gezeigt…',
     revealed: 'Lösung angezeigt',
   };
@@ -347,46 +371,61 @@ export function PuzzlesView() {
   return (
     <div className="view">
       <div className="puzzle-player">
-        <span>
-          Dein Rating <strong>{player.rating}</strong>
-          {lastDelta !== null && (
-            <span className={`rating-delta ${lastDelta >= 0 ? 'up' : 'down'}`}>
-              {lastDelta >= 0 ? `+${lastDelta}` : `−${Math.abs(lastDelta)}`}
-            </span>
-          )}
-        </span>
-        <span className="streak" title="Serie richtig gelöster Puzzles">
-          🔥 {player.streak}
-        </span>
+        <div className="score">
+          <span className="score-label">Dein Rating</span>
+          <span className="score-value">
+            {player.rating}
+            {lastDelta !== null && (
+              <span key={`${puzzle?.id}-${lastDelta}`} className={`rating-delta ${lastDelta >= 0 ? 'up' : 'down'}`}>
+                {lastDelta >= 0 ? `+${lastDelta}` : `−${Math.abs(lastDelta)}`}
+              </span>
+            )}
+          </span>
+        </div>
+        <div className={`streak${player.streak > 0 ? ' on' : ''}`} title="Serie richtig gelöster Puzzles">
+          <Flame size={18} aria-hidden="true" />
+          <span className="score-value small">{player.streak}</span>
+          <span className="sr-only">in Folge gelöst</span>
+        </div>
       </div>
 
       {status === 'empty' || !puzzle ? (
-        <div className="card">
-          {status === 'empty' ? (
-            <>
-              <p>Kein neues Puzzle gefunden{filter.themes.length || filter.mateOnly ? ' – der Filter ist evtl. zu eng' : ''}.</p>
-              <div className="controls">
+        status === 'empty' ? (
+          <EmptyState
+            icon={PackageOpen}
+            title="Kein neues Puzzle gefunden"
+            actions={
+              <>
                 {(filter.themes.length > 0 || filter.mateOnly) && (
                   <button type="button" className="btn" onClick={() => void updateFilter(NO_FILTER)}>
                     Filter zurücksetzen
                   </button>
                 )}
                 <button type="button" className="btn primary" onClick={() => void nextPuzzle()}>
+                  <RotateCcw size={18} aria-hidden="true" />
                   Erneut suchen
                 </button>
-              </div>
-            </>
-          ) : (
-            <p className="muted center">Suche Puzzle…</p>
-          )}
-        </div>
+              </>
+            }
+          >
+            {(filter.themes.length > 0 || filter.mateOnly) && <p>Der Filter ist vermutlich zu eng. Setze ihn zurück oder wähle weitere Themen.</p>}
+          </EmptyState>
+        ) : (
+          <BoardSkeleton label="Suche Puzzle" />
+        )
       ) : (
         <>
           <div className="info-row">
-            <span className="chip">Puzzle {puzzle.rating}</span>
-            <span className={`status status-${status === 'revealed' ? 'wrong' : status}`}>{statusText[status]}</span>
+            <span className="chip" title="Schwierigkeit des Puzzles">
+              Puzzle <span className="num">{puzzle.rating}</span>
+            </span>
+            <span className={`status status-${status === 'revealed' ? 'wrong' : status}`} role="status">
+              {status === 'solved' && <Check size={16} strokeWidth={2.5} aria-hidden="true" />}
+              {status === 'wrong' && <X size={16} strokeWidth={2.5} aria-hidden="true" />}
+              {statusText[status]}
+            </span>
           </div>
-          <div className={`puzzle-board-wrap${status === 'wrong' ? ' shake' : ''}`}>
+          <div className={`puzzle-board-wrap feedback${status === 'wrong' ? ' shake is-wrong' : ''}${status === 'solved' && !failed ? ' is-solved' : ''}`}>
             <Board
               id="puzzle-board"
               fen={shownFen}
@@ -399,7 +438,9 @@ export function PuzzlesView() {
             />
             {status === 'solved' && !failed && (
               <div key={celebrate} className="puzzle-success" aria-hidden="true">
-                <span>✓</span>
+                <span>
+                  <Check size={40} strokeWidth={2.75} />
+                </span>
               </div>
             )}
           </div>
@@ -407,15 +448,18 @@ export function PuzzlesView() {
             {!finished && (
               <>
                 <button type="button" className="btn" onClick={showHint} disabled={status !== 'playing' || !!hint}>
+                  <Lightbulb size={18} aria-hidden="true" />
                   Tipp
                 </button>
                 <button type="button" className="btn" onClick={revealSolution} disabled={status === 'revealing' || status === 'searching'}>
+                  <Eye size={18} aria-hidden="true" />
                   Lösung zeigen
                 </button>
               </>
             )}
             <button type="button" className={`btn${finished ? ' primary' : ''}`} onClick={() => void nextPuzzle()} disabled={status === 'searching'}>
               Nächstes Puzzle
+              <ChevronRight size={18} aria-hidden="true" />
             </button>
           </div>
           <div className="themes">
@@ -426,7 +470,8 @@ export function PuzzlesView() {
             ))}
           </div>
           <a className="lichess-link" href={`https://lichess.org/training/${encodeURIComponent(puzzle.id)}`} target="_blank" rel="noopener noreferrer">
-            Auf Lichess ansehen ↗
+            Auf Lichess ansehen
+            <ExternalLink size={14} aria-hidden="true" />
           </a>
         </>
       )}
@@ -460,7 +505,10 @@ function PuzzleSettings(props: SettingsProps) {
 
   function toggleTheme(name: string) {
     const has = filter.themes.includes(name);
-    onFilter({ ...filter, themes: has ? filter.themes.filter((t) => t !== name) : [...filter.themes, name] });
+    onFilter({
+      ...filter,
+      themes: has ? filter.themes.filter((t) => t !== name) : [...filter.themes, name],
+    });
   }
 
   const recent = player.history.slice(-10).reverse();
@@ -468,7 +516,16 @@ function PuzzleSettings(props: SettingsProps) {
   return (
     <>
       <details className="card">
-        <summary>Filter{filterActive ? ` · ${filter.mateOnly ? 'nur Matt' : ''}${filter.mateOnly && filter.themes.length ? ', ' : ''}${filter.themes.length ? `${filter.themes.length} Themen` : ''}` : ''}</summary>
+        <summary>
+          <span>Filter</span>
+          {filterActive && (
+            <span className="summary-meta">
+              {[filter.mateOnly ? 'nur Matt' : '', filter.themes.length ? `${filter.themes.length} ${filter.themes.length === 1 ? 'Thema' : 'Themen'}` : '']
+                .filter(Boolean)
+                .join(', ')}
+            </span>
+          )}
+        </summary>
         <label className="toggle">
           <input type="checkbox" checked={filter.mateOnly} onChange={(e) => onFilter({ ...filter, mateOnly: e.target.checked })} />
           Nur Matt-Aufgaben
@@ -508,7 +565,10 @@ function PuzzleSettings(props: SettingsProps) {
 
       <details className="card">
         <summary>
-          Statistik · {stats.solved}/{stats.attempted} gelöst
+          <span>Statistik</span>
+          <span className="summary-meta num">
+            {stats.solved} von {stats.attempted} gelöst
+          </span>
         </summary>
         <div className="puzzle-stats">
           <div>
@@ -535,7 +595,9 @@ function PuzzleSettings(props: SettingsProps) {
               const d = h.ratingAfter - h.ratingBefore;
               return (
                 <li key={`${h.id}-${h.at}`}>
-                  <span className={h.solved ? 'ok' : 'fail'}>{h.solved ? '✓' : '✗'}</span>
+                  <span className={h.solved ? 'ok' : 'fail'}>
+                    {h.solved ? <Check size={16} strokeWidth={2.5} aria-label="gelöst" /> : <X size={16} strokeWidth={2.5} aria-label="nicht gelöst" />}
+                  </span>
                   <a href={`https://lichess.org/training/${encodeURIComponent(h.id)}`} target="_blank" rel="noopener noreferrer">
                     #{h.id}
                   </a>
@@ -551,7 +613,9 @@ function PuzzleSettings(props: SettingsProps) {
       </details>
 
       <details className="card" open={showImport || undefined}>
-        <summary>Einstellungen</summary>
+        <summary>
+          <span>Einstellungen</span>
+        </summary>
         {index && imported.length > 0 && (
           <div className="segmented" role="group" aria-label="Puzzle-Quelle">
             <button type="button" className={effectiveSource === 'lichess' ? 'active' : ''} onClick={() => onSource('lichess')}>
@@ -563,7 +627,9 @@ function PuzzleSettings(props: SettingsProps) {
           </div>
         )}
         <p className="muted puzzle-filter-note">
-          {index ? `Lichess-Datenbank: ${index.total ? `${index.total.toLocaleString('de-DE')} Puzzles` : `${index.buckets.length} Wertungsstufen`}. ` : 'Lichess-Puzzles sind noch nicht verfügbar. '}
+          {index
+            ? `Lichess-Datenbank: ${index.total ? `${index.total.toLocaleString('de-DE')} Puzzles` : `${index.buckets.length} Wertungsstufen`}. `
+            : 'Lichess-Puzzles sind noch nicht verfügbar. '}
           {imported.length ? `${imported.length.toLocaleString('de-DE')} eigene Puzzles importiert.` : ''}
         </p>
         {showImport ? (
@@ -571,6 +637,7 @@ function PuzzleSettings(props: SettingsProps) {
         ) : (
           <div className="controls">
             <button type="button" className="btn" onClick={() => setShowImport(true)}>
+              <Upload size={18} aria-hidden="true" />
               Eigene Puzzles importieren (CSV/JSON)
             </button>
           </div>
@@ -593,10 +660,10 @@ function RatingChart({ history }: { history: PlayerState['history'] }) {
   return (
     <figure className="rating-chart">
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={`Ratingverlauf von ${values[0]} bis ${values[values.length - 1]}`}>
-        <polyline points={coords.join(' ')} fill="none" stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+        <polyline points={coords.join(' ')} fill="none" stroke="var(--accent)" strokeWidth="1.75" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
       </svg>
       <figcaption className="muted">
-        Verlauf der letzten {points.length} Puzzles: {min}–{max}
+        Letzte {points.length} Puzzles, Rating zwischen <span className="num">{min}</span> und <span className="num">{max}</span>
       </figcaption>
     </figure>
   );
@@ -639,8 +706,8 @@ function PuzzleImport({ count, onImported, onClose }: { count: number; onImporte
     <div className="card">
       <h2>Puzzles importieren</h2>
       <p className="muted">
-        Die App enthält keine eigenen Puzzles. Importiere eine CSV im Format der Lichess-Puzzle-Datenbank (database.lichess.org, Datei
-        vorher entpacken) oder eine JSON-Liste mit Objekten <code>{'{id, fen, moves, rating, themes, popularity}'}</code>.
+        Die App enthält keine eigenen Puzzles. Importiere eine CSV im Format der Lichess-Puzzle-Datenbank (database.lichess.org, Datei vorher entpacken) oder
+        eine JSON-Liste mit Objekten <code>{'{id, fen, moves, rating, themes, popularity}'}</code>.
       </p>
       <div className="form-grid">
         <label>
@@ -658,6 +725,7 @@ function PuzzleImport({ count, onImported, onClose }: { count: number; onImporte
       </div>
       <div className="controls">
         <label className={`btn primary${busy ? ' disabled' : ''}`}>
+          <Upload size={18} aria-hidden="true" />
           Datei wählen
           <input
             ref={fileRef}

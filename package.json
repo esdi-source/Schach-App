@@ -12,8 +12,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/familjen-grotesk": "^5.3.0",
     "chess.js": "^1.4.0",
     "idb-keyval": "^6.3.0",
+    "lucide-react": "^1.87.0",
     "react": "^19.3.1",
     "react-chessboard": "^5.12.4",
     "react-dom": "^19.3.1",

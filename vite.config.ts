@@ -29,8 +29,8 @@ export default defineConfig({
         scope: base,
         display: 'standalone',
         orientation: 'portrait',
-        theme_color: '#16181d',
-        background_color: '#16181d',
+        theme_color: '#1e1c1a',
+        background_color: '#1e1c1a',
         categories: ['games', 'education'],
         icons: [
           { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
@@ -39,7 +39,9 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico,wasm,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,wasm,webmanifest,woff2}'],
+        // Startbilder braucht iOS nur beim Hinzufügen zum Home-Bildschirm.
+        globIgnores: ['splash/**'],
         // Die Stockfish-WASM-Datei (~1,8 MB) soll offline verfügbar sein.
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         cleanupOutdatedCaches: true,
