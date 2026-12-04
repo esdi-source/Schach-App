@@ -5,6 +5,7 @@ import { analyse, EngineCancelled, newGame as engineNewGame } from '../../lib/en
 import { gameResultCode, gameResultText, parseUci, tryMove } from '../../lib/chess';
 import { deleteGame, getCurrentGame, getGames, saveGame, setCurrentGame } from '../../lib/storage';
 import type { SavedGame, Side, UciMove } from '../../lib/types';
+import { ChesscomView } from './ChesscomView';
 
 /** Spielstärke 1–8 → Suchtiefe und Stockfish-Skill-Level. */
 const LEVELS = [
@@ -40,7 +41,37 @@ function buildPgn(chess: Chess, setup: GameSetup, startedAt: number, result?: st
   return chess.pgn();
 }
 
+type Section = 'play' | 'chesscom';
+const SECTION_KEY = 'schach-pwa:games-section';
+
 export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
+  const [section, setSectionState] = useState<Section>(() => (localStorage.getItem(SECTION_KEY) === 'chesscom' ? 'chesscom' : 'play'));
+  const setSection = (s: Section) => {
+    setSectionState(s);
+    localStorage.setItem(SECTION_KEY, s);
+  };
+  return (
+    <div className="view">
+      <div className="segmented section-switch" role="tablist" aria-label="Bereich">
+        <button type="button" role="tab" aria-selected={section === 'play'} className={section === 'play' ? 'active' : ''} onClick={() => setSection('play')}>
+          Spielen
+        </button>
+        <button type="button" role="tab" aria-selected={section === 'chesscom'} className={section === 'chesscom' ? 'active' : ''} onClick={() => setSection('chesscom')}>
+          Chess.com
+        </button>
+      </div>
+      {/* Nur der aktive Bereich ist gemountet (keine Engine-Anfragen im Hintergrund). */}
+      {section === 'play' ? <PlayView onAnalyse={onAnalyse} /> : <ChesscomView onAnalyse={onAnalyse} />}
+    </div>
+  );
+}
+
+/** Imports (Chess.com/PGN) haben ihren eigenen Bereich. */
+async function getPlayedGames(): Promise<SavedGame[]> {
+  return (await getGames()).filter((g) => g.mode !== 'import');
+}
+
+function PlayView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
   const [setup, setSetup] = useState<GameSetup>({ mode: 'engine', playerColor: 'w', level: 3 });
   const [active, setActive] = useState<{ id: string; setup: GameSetup; startedAt: number } | null>(null);
   const [chess, setChess] = useState(() => new Chess());
@@ -60,7 +91,7 @@ export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
   // Gespeicherte Partien und laufende Partie laden.
   useEffect(() => {
     void (async () => {
-      setGames(await getGames());
+      setGames(await getPlayedGames());
       const current = await getCurrentGame();
       if (current) {
         const c = new Chess();
@@ -69,13 +100,17 @@ export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
         } catch {
           return;
         }
-        const s: GameSetup = { mode: current.mode, playerColor: current.playerColor ?? 'w', level: current.engineLevel ?? 3 };
+        const s: GameSetup = { mode: current.mode === 'local' ? 'local' : 'engine', playerColor: current.playerColor ?? 'w', level: current.engineLevel ?? 3 };
         setSetup(s);
         setChess(c);
         setActive({ id: current.id, setup: s, startedAt: current.createdAt });
         setVersion((v) => v + 1);
       }
     })();
+    // Beim Verlassen laufende Engine-Antworten verwerfen.
+    return () => {
+      engineToken.current++;
+    };
   }, []);
 
   async function persist(c: Chess, a: NonNullable<typeof active>) {
@@ -93,7 +128,7 @@ export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
     if (c.isGameOver()) {
       await saveGame(game);
       await setCurrentGame(null);
-      setGames(await getGames());
+      setGames(await getPlayedGames());
     } else {
       await setCurrentGame(game);
     }
@@ -182,7 +217,7 @@ export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
       updatedAt: Date.now(),
     });
     await setCurrentGame(null);
-    setGames(await getGames());
+    setGames(await getPlayedGames());
     setActive(null);
   }
 
@@ -198,7 +233,7 @@ export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
       createdAt: active.startedAt,
       updatedAt: Date.now(),
     });
-    setGames(await getGames());
+    setGames(await getPlayedGames());
   }
 
   const baseOrientation = active?.setup.mode === 'engine' && active.setup.playerColor === 'b' ? 'black' : 'white';
@@ -216,7 +251,7 @@ export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
   }, [history]);
 
   return (
-    <div className="view">
+    <>
       {!active ? (
         <div className="card">
           <h2>Neue Partie</h2>
@@ -314,14 +349,14 @@ export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
                 onDelete={async () => {
                   if (!confirm('Partie löschen?')) return;
                   await deleteGame(g.id);
-                  setGames(await getGames());
+                  setGames(await getPlayedGames());
                 }}
               />
             ))}
           </ul>
         </div>
       )}
-    </div>
+    </>
   );
 }
 
