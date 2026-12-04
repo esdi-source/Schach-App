@@ -1,178 +1,257 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Chess } from 'chess.js';
 import { Board } from '../../components/Board';
-import { parseUci, toUci, tryMove } from '../../lib/chess';
 import { addPuzzles, clearPuzzles, getPuzzleProgress, getPuzzles, getSetting, recordPuzzleAttempt, setSetting } from '../../lib/storage';
 import type { Puzzle, PuzzleAttempt, UciMove } from '../../lib/types';
 import { importPuzzleFile } from './importPuzzles';
+import { LichessPuzzleSource, pickCandidate, type PuzzleIndex, type ThemeInfo } from './lichessData';
+import { isDisplayTheme, themeLabel } from './themes';
+import {
+  applyResult,
+  evaluateMove,
+  hintSquare,
+  initialPlayer,
+  NO_FILTER,
+  positionAt,
+  solverColor,
+  startPosition,
+  type PlayedMove,
+  type PlayerState,
+  type PuzzleFilter,
+  type PuzzlePosition,
+} from './trainer';
+import './puzzles.css';
 
-type Status = 'loading' | 'opponent' | 'playing' | 'wrong' | 'solved' | 'revealed';
-
-interface RatingRange {
-  min: number;
-  max: number;
-}
+type Status = 'searching' | 'empty' | 'opponent' | 'playing' | 'wrong' | 'solved' | 'revealing' | 'revealed';
+type SourceMode = 'lichess' | 'imported';
 
 const OPPONENT_DELAY = 450;
+const FIRST_MOVE_DELAY = 600;
+const WRONG_SHOW_MS = 750;
+const REVEAL_STEP_MS = 700;
 
-function pickPuzzle(all: Puzzle[], progress: Record<string, PuzzleAttempt>, range: RatingRange, excludeId?: string): Puzzle | null {
-  const inRange = all.filter((p) => p.rating >= range.min && p.rating <= range.max && p.id !== excludeId);
-  const fresh = inRange.filter((p) => !progress[p.id]);
-  const pool = fresh.length ? fresh : inRange;
-  if (!pool.length) return null;
-  return pool[Math.floor(Math.random() * pool.length)];
+function vibrate(pattern: number | number[]) {
+  try {
+    navigator.vibrate?.(pattern);
+  } catch {
+    /* nicht unterstützt */
+  }
 }
 
 export function PuzzlesView() {
-  const [puzzles, setPuzzles] = useState<Puzzle[] | null>(null);
+  const source = useRef<LichessPuzzleSource | null>(null);
+  source.current ??= new LichessPuzzleSource();
+
+  // undefined = lädt noch, null = keine Lichess-Daten vorhanden
+  const [index, setIndex] = useState<PuzzleIndex | null | undefined>(undefined);
+  const [imported, setImported] = useState<Puzzle[] | null>(null);
+  const [sourceMode, setSourceMode] = useState<SourceMode>('lichess');
   const [progress, setProgress] = useState<Record<string, PuzzleAttempt>>({});
-  const [range, setRange] = useState<RatingRange>({ min: 0, max: 4000 });
+  const [player, setPlayer] = useState<PlayerState>(initialPlayer);
+  const [filter, setFilter] = useState<PuzzleFilter>(NO_FILTER);
+  const [ready, setReady] = useState(false);
+
   const [puzzle, setPuzzle] = useState<Puzzle | null>(null);
-  const [fen, setFen] = useState('');
-  const [step, setStep] = useState(0);
-  const [status, setStatus] = useState<Status>('loading');
-  const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
+  const [pos, setPos] = useState<PuzzlePosition | null>(null);
+  const [status, setStatus] = useState<Status>('searching');
+  const [wrongMove, setWrongMove] = useState<{ fen: string; move: PlayedMove } | null>(null);
   const [hint, setHint] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [lastDelta, setLastDelta] = useState<number | null>(null);
+  const [celebrate, setCelebrate] = useState(0);
   const [showImport, setShowImport] = useState(false);
-  const attemptRecorded = useRef(false);
-  const timer = useRef<number | undefined>(undefined);
+
+  const recorded = useRef(false);
+  const timers = useRef<number[]>([]);
+  const request = useRef(0);
+
+  const clearTimers = () => {
+    timers.current.forEach((t) => window.clearTimeout(t));
+    timers.current = [];
+  };
+  const later = (fn: () => void, ms: number) => {
+    timers.current.push(window.setTimeout(fn, ms));
+  };
 
   useEffect(() => {
     void (async () => {
-      const [all, prog, savedRange] = await Promise.all([getPuzzles(), getPuzzleProgress(), getSetting<RatingRange>('puzzle-range', { min: 0, max: 4000 })]);
-      setPuzzles(all);
+      const [idx, all, prog, savedPlayer, savedFilter, savedMode] = await Promise.all([
+        source.current!.loadIndex(),
+        getPuzzles(),
+        getPuzzleProgress(),
+        getSetting<PlayerState>('puzzle-player', initialPlayer()),
+        getSetting<PuzzleFilter>('puzzle-filter', NO_FILTER),
+        getSetting<SourceMode>('puzzle-source', 'lichess'),
+      ]);
+      setIndex(idx);
+      setImported(all);
       setProgress(prog);
-      setRange(savedRange);
-      if (!all.length) setShowImport(true);
+      setPlayer(savedPlayer);
+      setFilter(savedFilter);
+      setSourceMode(savedMode);
+      setReady(true);
     })();
-    return () => window.clearTimeout(timer.current);
+    return clearTimers;
   }, []);
 
-  const solverColor = useMemo(() => {
-    if (!puzzle) return 'w';
-    // Löser ist die Seite, die in der Ausgangsstellung NICHT am Zug ist.
-    return puzzle.fen.split(' ')[1] === 'w' ? 'b' : 'w';
-  }, [puzzle]);
+  /** Tatsächlich genutzte Quelle: Lichess, sofern vorhanden und gewählt, sonst eigene Puzzles. */
+  const effectiveSource: SourceMode | null = useMemo(() => {
+    const hasLichess = !!index;
+    const hasImported = !!imported?.length;
+    if (sourceMode === 'imported' && hasImported) return 'imported';
+    if (hasLichess) return 'lichess';
+    return hasImported ? 'imported' : null;
+  }, [index, imported, sourceMode]);
+
+  const availableThemes: ThemeInfo[] = useMemo(() => {
+    if (effectiveSource === 'lichess') return index?.themes ?? [];
+    const counts = new Map<string, number>();
+    for (const p of imported ?? []) for (const t of p.themes) counts.set(t, (counts.get(t) ?? 0) + 1);
+    return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+  }, [effectiveSource, index, imported]);
 
   const startPuzzle = useCallback((p: Puzzle) => {
-    window.clearTimeout(timer.current);
-    attemptRecorded.current = false;
+    clearTimers();
+    recorded.current = false;
     setPuzzle(p);
-    setFen(p.fen);
-    setStep(0);
+    setPos({ fen: p.fen, step: 0, lastMove: null });
+    setWrongMove(null);
     setHint(null);
-    setLastMove(null);
+    setFailed(false);
+    setLastDelta(null);
     setStatus('opponent');
-    timer.current = window.setTimeout(() => {
-      const chess = new Chess(p.fen);
-      const mv = tryMove(chess, parseUci(p.moves[0]));
-      if (!mv) return;
-      setFen(chess.fen());
-      setLastMove({ from: mv.from, to: mv.to });
-      setStep(1);
+    // Gegnerzug mit kurzer Animation ausführen.
+    later(() => {
+      setPos(startPosition(p));
       setStatus('playing');
-    }, OPPONENT_DELAY);
+    }, FIRST_MOVE_DELAY);
   }, []);
 
-  const nextPuzzle = useCallback(() => {
-    if (!puzzles) return;
-    const p = pickPuzzle(puzzles, progress, range, puzzle?.id);
-    if (p) startPuzzle(p);
+  const nextPuzzle = useCallback(async () => {
+    if (!effectiveSource) return;
+    const req = ++request.current;
+    clearTimers();
+    setStatus('searching');
+    const played = new Set(Object.keys(progress));
+    if (puzzle) played.add(puzzle.id);
+    const opts = { rating: player.rating, played, filter };
+    let next: Puzzle | null = null;
+    try {
+      next =
+        effectiveSource === 'lichess'
+          ? await source.current!.pick(opts)
+          : pickCandidate(
+              (imported ?? []).map((p) => ({ id: p.id, rating: p.rating, themes: p.themes, raw: p })),
+              opts,
+            );
+    } catch {
+      next = null;
+    }
+    if (req !== request.current) return;
+    if (next) startPuzzle(next);
     else {
       setPuzzle(null);
-      setStatus('loading');
+      setStatus('empty');
     }
-  }, [puzzles, progress, range, puzzle, startPuzzle]);
+  }, [effectiveSource, progress, puzzle, player.rating, filter, imported, startPuzzle]);
 
-  // Erstes Puzzle starten, sobald Daten geladen sind.
+  // Erstes Puzzle starten, sobald alles geladen ist (und nach einem Quellenwechsel).
+  const started = useRef<SourceMode | null>(null);
   useEffect(() => {
-    if (puzzles && puzzles.length && !puzzle) nextPuzzle();
-  }, [puzzles, puzzle, nextPuzzle]);
+    if (!ready || !effectiveSource || started.current === effectiveSource) return;
+    started.current = effectiveSource;
+    void nextPuzzle();
+  }, [ready, effectiveSource, nextPuzzle]);
 
-  async function record(solved: boolean) {
-    if (!puzzle || attemptRecorded.current) return;
-    attemptRecorded.current = true;
-    await recordPuzzleAttempt(puzzle.id, solved);
-    setProgress(await getPuzzleProgress());
+  /** Verbucht das Ergebnis einmal je Puzzle (Rating, Streak, Verlauf, Fortschritt). */
+  function finish(solved: boolean) {
+    if (!puzzle || recorded.current) return;
+    recorded.current = true;
+    const next = applyResult(player, puzzle, solved);
+    setPlayer(next);
+    setLastDelta(next.rating - player.rating);
+    void setSetting('puzzle-player', next);
+    void recordPuzzleAttempt(puzzle.id, solved).then(async () => setProgress(await getPuzzleProgress()));
   }
 
   function onMove(move: UciMove): boolean {
-    if (!puzzle || status !== 'playing') return false;
-    const chess = new Chess(fen);
-    const mv = tryMove(chess, move);
-    if (!mv) return false;
-    const expected = puzzle.moves[step];
-    // Alternative Mattzüge gelten ebenfalls als richtig.
-    const correct = toUci(mv) === expected || chess.isCheckmate();
-    setFen(chess.fen());
-    setLastMove({ from: mv.from, to: mv.to });
+    if (!puzzle || !pos || status !== 'playing') return false;
+    const r = evaluateMove(puzzle, pos, move);
+    if (r.kind === 'illegal') return false;
     setHint(null);
 
-    if (!correct) {
+    if (r.kind === 'wrong') {
+      // Zug kurz zeigen, rot markieren und zurücknehmen.
+      vibrate([90, 60, 90]);
+      setWrongMove({ fen: r.fen, move: r.move });
       setStatus('wrong');
-      void record(false);
+      setFailed(true);
+      finish(false);
+      later(() => {
+        setWrongMove(null);
+        setStatus('playing');
+      }, WRONG_SHOW_MS);
       return true;
     }
-    const nextStep = step + 1;
-    if (nextStep >= puzzle.moves.length || chess.isCheckmate()) {
-      setStep(nextStep);
+
+    vibrate(35);
+    setPos({ fen: r.fen, step: pos.step + 1, lastMove: r.move });
+    const solvedNow = () => {
       setStatus('solved');
-      void record(true);
+      if (!failed) {
+        setCelebrate((c) => c + 1);
+        vibrate([40, 50, 120]);
+      }
+      finish(true);
+    };
+    if (!r.reply) {
+      solvedNow();
       return true;
     }
-    setStep(nextStep);
+    const reply = r.reply;
     setStatus('opponent');
-    timer.current = window.setTimeout(() => {
-      const reply = tryMove(chess, parseUci(puzzle.moves[nextStep]));
-      if (!reply) return;
-      setFen(chess.fen());
-      setLastMove({ from: reply.from, to: reply.to });
-      setStep(nextStep + 1);
-      setStatus(nextStep + 1 >= puzzle.moves.length ? 'solved' : 'playing');
-      if (nextStep + 1 >= puzzle.moves.length) void record(true);
+    later(() => {
+      setPos(reply);
+      if (r.solved) solvedNow();
+      else setStatus('playing');
     }, OPPONENT_DELAY);
     return true;
   }
 
-  /** Spielt die Stellung bis zum aktuellen Schritt erneut auf (nach falschem Zug). */
-  function retry() {
-    if (!puzzle) return;
-    const chess = new Chess(puzzle.fen);
-    let last: { from: string; to: string } | null = null;
-    for (let i = 0; i < step; i++) {
-      const mv = tryMove(chess, parseUci(puzzle.moves[i]));
-      if (mv) last = { from: mv.from, to: mv.to };
-    }
-    setFen(chess.fen());
-    setLastMove(last);
-    setStatus('playing');
-  }
-
   function showHint() {
-    if (!puzzle || status !== 'playing') return;
-    setHint(parseUci(puzzle.moves[step]).from);
-    void record(false);
+    if (!puzzle || !pos || status !== 'playing') return;
+    setHint(hintSquare(puzzle, pos.step));
   }
 
   function revealSolution() {
-    if (!puzzle) return;
-    void record(false);
-    window.clearTimeout(timer.current);
-    const chess = new Chess(puzzle.fen);
-    let last: { from: string; to: string } | null = null;
-    for (const uci of puzzle.moves) {
-      const mv = tryMove(chess, parseUci(uci));
-      if (mv) last = { from: mv.from, to: mv.to };
-    }
-    setFen(chess.fen());
-    setLastMove(last);
+    if (!puzzle || !pos) return;
+    clearTimers();
+    finish(false);
+    setFailed(true);
+    setWrongMove(null);
     setHint(null);
-    setStatus('revealed');
+    setStatus('revealing');
+    // Ab der aktuellen Stellung der Lösung (bei laufendem Gegnerzug: dessen Ergebnis) weiter animieren.
+    const from = Math.max(pos.step, 1);
+    setPos(positionAt(puzzle, from));
+    for (let i = from + 1; i <= puzzle.moves.length; i++) {
+      later(() => setPos(positionAt(puzzle, i)), REVEAL_STEP_MS * (i - from));
+    }
+    later(() => setStatus('revealed'), REVEAL_STEP_MS * (puzzle.moves.length - from) + 50);
   }
 
-  async function applyRange(next: RatingRange) {
-    setRange(next);
-    await setSetting('puzzle-range', next);
+  async function updateFilter(next: PuzzleFilter) {
+    setFilter(next);
+    await setSetting('puzzle-filter', next);
+  }
+
+  async function changeSource(mode: SourceMode) {
+    setSourceMode(mode);
+    await setSetting('puzzle-source', mode);
+  }
+
+  async function retryLoad() {
+    setIndex(undefined);
+    setIndex(await source.current!.loadIndex());
   }
 
   const stats = useMemo(() => {
@@ -180,142 +259,346 @@ export function PuzzlesView() {
     return { attempted: vals.length, solved: vals.filter((v) => v.solved).length };
   }, [progress]);
 
-  const solutionArrows =
-    status === 'revealed' && puzzle
-      ? []
-      : status === 'wrong' && puzzle
-        ? [{ startSquare: parseUci(puzzle.moves[step]).from, endSquare: parseUci(puzzle.moves[step]).to, color: 'rgba(129,199,132,0.85)' }]
-        : [];
+  // ---------- Darstellung ----------
+
+  if (!ready || index === undefined || imported === null) {
+    return (
+      <div className="view">
+        <p className="muted center">Lade Puzzles…</p>
+      </div>
+    );
+  }
+
+  const settings = (
+    <PuzzleSettings
+      index={index}
+      imported={imported}
+      effectiveSource={effectiveSource}
+      onSource={changeSource}
+      themes={availableThemes}
+      filter={filter}
+      onFilter={updateFilter}
+      player={player}
+      stats={stats}
+      showImport={showImport}
+      setShowImport={setShowImport}
+      onImported={async (all) => {
+        setImported(all);
+        setProgress(await getPuzzleProgress());
+        if (!all.length && effectiveSource === 'imported') {
+          setPuzzle(null);
+          started.current = null;
+        }
+      }}
+    />
+  );
+
+  if (!effectiveSource) {
+    return (
+      <div className="view">
+        <div className="card puzzle-empty">
+          <h2>Noch keine Puzzles da</h2>
+          <p>
+            Die Lichess-Puzzles werden gerade vorbereitet und stehen hier bald automatisch bereit. Schau einfach etwas später noch
+            einmal vorbei.
+          </p>
+          <p className="muted">Bis dahin kannst du eigene Puzzles (Lichess-CSV oder JSON) importieren.</p>
+          <div className="controls">
+            <button type="button" className="btn" onClick={() => void retryLoad()}>
+              Erneut prüfen
+            </button>
+            <button type="button" className="btn primary" onClick={() => setShowImport(true)}>
+              Puzzles importieren
+            </button>
+          </div>
+        </div>
+        {showImport && (
+          <PuzzleImport
+            count={imported.length}
+            onClose={() => setShowImport(false)}
+            onImported={async (all) => {
+              setImported(all);
+              setProgress(await getPuzzleProgress());
+              if (all.length) setShowImport(false);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  const solver = puzzle ? solverColor(puzzle) : 'w';
+  const shownFen = wrongMove?.fen ?? pos?.fen ?? '';
+  const shownLast = wrongMove?.move ?? pos?.lastMove ?? null;
+  const arrows = wrongMove ? [{ startSquare: wrongMove.move.from, endSquare: wrongMove.move.to, color: 'rgba(239,83,80,0.9)' }] : [];
+  const finished = status === 'solved' || status === 'revealed';
 
   const statusText: Record<Status, string> = {
-    loading: '',
-    opponent: '…',
-    playing: `${solverColor === 'w' ? 'Weiß' : 'Schwarz'} am Zug – finde den besten Zug`,
-    wrong: 'Leider falsch. Der richtige Zug ist eingezeichnet.',
-    solved: 'Gelöst! 🎉',
+    searching: 'Suche Puzzle…',
+    empty: '',
+    opponent: 'Gegner zieht…',
+    playing: `${solver === 'w' ? 'Weiß' : 'Schwarz'} am Zug – finde den besten Zug`,
+    wrong: 'Falsch – versuch es nochmal',
+    solved: failed ? 'Gelöst (mit Fehler)' : 'Richtig gelöst! 🎉',
+    revealing: 'Lösung wird gezeigt…',
     revealed: 'Lösung angezeigt',
   };
 
   return (
     <div className="view">
-      {puzzles === null ? (
-        <p className="muted center">Lade Puzzles…</p>
-      ) : puzzles.length === 0 || showImport ? (
-        <PuzzleImport
-          count={puzzles.length}
-          onClose={puzzles.length ? () => setShowImport(false) : undefined}
-          onImported={async (all) => {
-            setPuzzles(all);
-            setProgress(await getPuzzleProgress());
-            setPuzzle(null);
-            if (all.length) setShowImport(false);
-          }}
-        />
-      ) : !puzzle ? (
+      <div className="puzzle-player">
+        <span>
+          Dein Rating <strong>{player.rating}</strong>
+          {lastDelta !== null && (
+            <span className={`rating-delta ${lastDelta >= 0 ? 'up' : 'down'}`}>
+              {lastDelta >= 0 ? `+${lastDelta}` : `−${Math.abs(lastDelta)}`}
+            </span>
+          )}
+        </span>
+        <span className="streak" title="Serie richtig gelöster Puzzles">
+          🔥 {player.streak}
+        </span>
+      </div>
+
+      {status === 'empty' || !puzzle ? (
         <div className="card">
-          <p>Keine Puzzles im gewählten Wertungsbereich.</p>
-          <RangeEditor range={range} onChange={applyRange} />
-          <button type="button" className="btn primary" onClick={nextPuzzle}>
-            Erneut suchen
-          </button>
+          {status === 'empty' ? (
+            <>
+              <p>Kein neues Puzzle gefunden{filter.themes.length || filter.mateOnly ? ' – der Filter ist evtl. zu eng' : ''}.</p>
+              <div className="controls">
+                {(filter.themes.length > 0 || filter.mateOnly) && (
+                  <button type="button" className="btn" onClick={() => void updateFilter(NO_FILTER)}>
+                    Filter zurücksetzen
+                  </button>
+                )}
+                <button type="button" className="btn primary" onClick={() => void nextPuzzle()}>
+                  Erneut suchen
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="muted center">Suche Puzzle…</p>
+          )}
         </div>
       ) : (
         <>
           <div className="info-row">
-            <span className="chip">Wertung {puzzle.rating}</span>
-            <span className={`status status-${status}`}>{statusText[status]}</span>
+            <span className="chip">Puzzle {puzzle.rating}</span>
+            <span className={`status status-${status === 'revealed' ? 'wrong' : status}`}>{statusText[status]}</span>
           </div>
-          <Board
-            id="puzzle-board"
-            fen={fen}
-            orientation={solverColor === 'w' ? 'white' : 'black'}
-            movable={status === 'playing' ? solverColor : 'none'}
-            onMove={onMove}
-            lastMove={lastMove}
-            hintSquare={hint}
-            arrows={solutionArrows}
-          />
+          <div className={`puzzle-board-wrap${status === 'wrong' ? ' shake' : ''}`}>
+            <Board
+              id="puzzle-board"
+              fen={shownFen}
+              orientation={solver === 'w' ? 'white' : 'black'}
+              movable={status === 'playing' ? solver : 'none'}
+              onMove={onMove}
+              lastMove={shownLast}
+              hintSquare={hint}
+              arrows={arrows}
+            />
+            {status === 'solved' && !failed && (
+              <div key={celebrate} className="puzzle-success" aria-hidden="true">
+                <span>✓</span>
+              </div>
+            )}
+          </div>
           <div className="controls">
-            {status === 'playing' && (
+            {!finished && (
               <>
-                <button type="button" className="btn" onClick={showHint}>
+                <button type="button" className="btn" onClick={showHint} disabled={status !== 'playing' || !!hint}>
                   Tipp
                 </button>
-                <button type="button" className="btn" onClick={revealSolution}>
-                  Lösung
+                <button type="button" className="btn" onClick={revealSolution} disabled={status === 'revealing' || status === 'searching'}>
+                  Lösung zeigen
                 </button>
               </>
             )}
-            {status === 'wrong' && (
-              <>
-                <button type="button" className="btn" onClick={retry}>
-                  Nochmal
-                </button>
-                <button type="button" className="btn" onClick={revealSolution}>
-                  Lösung
-                </button>
-              </>
-            )}
-            <button type="button" className="btn primary" onClick={nextPuzzle}>
-              Nächstes
+            <button type="button" className={`btn${finished ? ' primary' : ''}`} onClick={() => void nextPuzzle()} disabled={status === 'searching'}>
+              Nächstes Puzzle
             </button>
           </div>
-          {(status === 'solved' || status === 'revealed') && puzzle.themes.length > 0 && (
-            <div className="themes">
-              {puzzle.themes.map((t) => (
-                <span key={t} className="chip small">
-                  {t}
-                </span>
-              ))}
-            </div>
-          )}
-          <details className="card">
-            <summary>
-              Statistik &amp; Einstellungen · {stats.solved}/{stats.attempted} gelöst
-            </summary>
-            <p className="muted">{puzzles.length.toLocaleString('de-DE')} Puzzles gespeichert.</p>
-            <RangeEditor range={range} onChange={applyRange} />
-            <div className="controls">
-              <button type="button" className="btn" onClick={() => setShowImport(true)}>
-                Puzzles importieren
-              </button>
-            </div>
-          </details>
+          <div className="themes">
+            {puzzle.themes.filter(isDisplayTheme).map((t) => (
+              <span key={t} className="chip small">
+                {themeLabel(t)}
+              </span>
+            ))}
+          </div>
+          <a className="lichess-link" href={`https://lichess.org/training/${encodeURIComponent(puzzle.id)}`} target="_blank" rel="noopener noreferrer">
+            Auf Lichess ansehen ↗
+          </a>
         </>
       )}
+      {settings}
     </div>
   );
 }
 
-function RangeEditor({ range, onChange }: { range: RatingRange; onChange: (r: RatingRange) => void }) {
-  const [min, setMin] = useState(String(range.min));
-  const [max, setMax] = useState(String(range.max));
-  useEffect(() => {
-    setMin(String(range.min));
-    setMax(String(range.max));
-  }, [range]);
+// ---------- Einstellungen & Statistik ----------
+
+interface SettingsProps {
+  index: PuzzleIndex | null;
+  imported: Puzzle[];
+  effectiveSource: SourceMode | null;
+  onSource: (m: SourceMode) => void;
+  themes: ThemeInfo[];
+  filter: PuzzleFilter;
+  onFilter: (f: PuzzleFilter) => void;
+  player: PlayerState;
+  stats: { attempted: number; solved: number };
+  showImport: boolean;
+  setShowImport: (v: boolean) => void;
+  onImported: (all: Puzzle[]) => void;
+}
+
+function PuzzleSettings(props: SettingsProps) {
+  const { index, imported, effectiveSource, onSource, themes, filter, onFilter, player, stats, showImport, setShowImport, onImported } = props;
+  const [allThemes, setAllThemes] = useState(false);
+  const shownThemes = allThemes ? themes : themes.slice(0, 16);
+  const filterActive = filter.themes.length > 0 || filter.mateOnly;
+
+  function toggleTheme(name: string) {
+    const has = filter.themes.includes(name);
+    onFilter({ ...filter, themes: has ? filter.themes.filter((t) => t !== name) : [...filter.themes, name] });
+  }
+
+  const recent = player.history.slice(-10).reverse();
+
   return (
-    <form
-      className="range-editor"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const lo = Number(min) || 0;
-        const hi = Number(max) || 4000;
-        onChange({ min: Math.min(lo, hi), max: Math.max(lo, hi) });
-      }}
-    >
-      <label>
-        Wertung von
-        <input inputMode="numeric" value={min} onChange={(e) => setMin(e.target.value)} />
-      </label>
-      <label>
-        bis
-        <input inputMode="numeric" value={max} onChange={(e) => setMax(e.target.value)} />
-      </label>
-      <button type="submit" className="btn">
-        Übernehmen
-      </button>
-    </form>
+    <>
+      <details className="card">
+        <summary>Filter{filterActive ? ` · ${filter.mateOnly ? 'nur Matt' : ''}${filter.mateOnly && filter.themes.length ? ', ' : ''}${filter.themes.length ? `${filter.themes.length} Themen` : ''}` : ''}</summary>
+        <label className="toggle">
+          <input type="checkbox" checked={filter.mateOnly} onChange={(e) => onFilter({ ...filter, mateOnly: e.target.checked })} />
+          Nur Matt-Aufgaben
+        </label>
+        {themes.length > 0 && (
+          <>
+            <p className="muted puzzle-filter-note">Themen (mindestens eines muss passen):</p>
+            <div className="theme-picker">
+              {shownThemes.map((t) => (
+                <button
+                  key={t.name}
+                  type="button"
+                  className={`chip theme-option${filter.themes.includes(t.name) ? ' selected' : ''}`}
+                  aria-pressed={filter.themes.includes(t.name)}
+                  onClick={() => toggleTheme(t.name)}
+                >
+                  {themeLabel(t.name)}
+                </button>
+              ))}
+            </div>
+            <div className="controls">
+              {themes.length > 16 && (
+                <button type="button" className="btn small" onClick={() => setAllThemes((v) => !v)}>
+                  {allThemes ? 'Weniger Themen' : `Alle ${themes.length} Themen`}
+                </button>
+              )}
+              {filterActive && (
+                <button type="button" className="btn small" onClick={() => onFilter({ themes: [], mateOnly: false })}>
+                  Filter zurücksetzen
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        <p className="muted puzzle-filter-note">Der Filter gilt ab dem nächsten Puzzle.</p>
+      </details>
+
+      <details className="card">
+        <summary>
+          Statistik · {stats.solved}/{stats.attempted} gelöst
+        </summary>
+        <div className="puzzle-stats">
+          <div>
+            <strong>{player.rating}</strong>
+            <span className="muted">Rating</span>
+          </div>
+          <div>
+            <strong>{stats.attempted ? Math.round((stats.solved / stats.attempted) * 100) : 0}%</strong>
+            <span className="muted">Quote</span>
+          </div>
+          <div>
+            <strong>{player.streak}</strong>
+            <span className="muted">Serie</span>
+          </div>
+          <div>
+            <strong>{player.bestStreak}</strong>
+            <span className="muted">Beste Serie</span>
+          </div>
+        </div>
+        <RatingChart history={player.history} />
+        {recent.length > 0 ? (
+          <ul className="puzzle-history">
+            {recent.map((h) => {
+              const d = h.ratingAfter - h.ratingBefore;
+              return (
+                <li key={`${h.id}-${h.at}`}>
+                  <span className={h.solved ? 'ok' : 'fail'}>{h.solved ? '✓' : '✗'}</span>
+                  <a href={`https://lichess.org/training/${encodeURIComponent(h.id)}`} target="_blank" rel="noopener noreferrer">
+                    #{h.id}
+                  </a>
+                  <span className="muted">{h.puzzleRating}</span>
+                  <span className={`rating-delta ${d >= 0 ? 'up' : 'down'}`}>{d >= 0 ? `+${d}` : `−${Math.abs(d)}`}</span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="muted">Noch keine Puzzles gespielt.</p>
+        )}
+      </details>
+
+      <details className="card" open={showImport || undefined}>
+        <summary>Einstellungen</summary>
+        {index && imported.length > 0 && (
+          <div className="segmented" role="group" aria-label="Puzzle-Quelle">
+            <button type="button" className={effectiveSource === 'lichess' ? 'active' : ''} onClick={() => onSource('lichess')}>
+              Lichess-Puzzles
+            </button>
+            <button type="button" className={effectiveSource === 'imported' ? 'active' : ''} onClick={() => onSource('imported')}>
+              Eigene Puzzles
+            </button>
+          </div>
+        )}
+        <p className="muted puzzle-filter-note">
+          {index ? `Lichess-Datenbank: ${index.total ? `${index.total.toLocaleString('de-DE')} Puzzles` : `${index.buckets.length} Wertungsstufen`}. ` : 'Lichess-Puzzles sind noch nicht verfügbar. '}
+          {imported.length ? `${imported.length.toLocaleString('de-DE')} eigene Puzzles importiert.` : ''}
+        </p>
+        {showImport ? (
+          <PuzzleImport count={imported.length} onClose={() => setShowImport(false)} onImported={onImported} />
+        ) : (
+          <div className="controls">
+            <button type="button" className="btn" onClick={() => setShowImport(true)}>
+              Eigene Puzzles importieren (CSV/JSON)
+            </button>
+          </div>
+        )}
+      </details>
+    </>
+  );
+}
+
+function RatingChart({ history }: { history: PlayerState['history'] }) {
+  const points = history.slice(-100);
+  if (points.length < 2) return null;
+  const values = [points[0].ratingBefore, ...points.map((h) => h.ratingAfter)];
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = Math.max(max - min, 1);
+  const w = 300;
+  const h = 70;
+  const coords = values.map((v, i) => `${((i / (values.length - 1)) * w).toFixed(1)},${(h - 4 - ((v - min) / span) * (h - 8)).toFixed(1)}`);
+  return (
+    <figure className="rating-chart">
+      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={`Ratingverlauf von ${values[0]} bis ${values[values.length - 1]}`}>
+        <polyline points={coords.join(' ')} fill="none" stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <figcaption className="muted">
+        Verlauf der letzten {points.length} Puzzles: {min}–{max}
+      </figcaption>
+    </figure>
   );
 }
 
