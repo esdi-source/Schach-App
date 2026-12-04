@@ -31,6 +31,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Tests
+        run: npm test
+
       - name: Build
         # base_path ist "/<repo>" für Projektseiten bzw. "" für <user>.github.io
         # oder eine eigene Domain; vite.config.ts ergänzt die Schrägstriche.
