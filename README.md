@@ -9,6 +9,8 @@ Mobile-first Schach-App als Progressive Web App: **Puzzles**, **Partien** und **
 - **Puzzles** – Import einer CSV im Format der [Lichess-Puzzle-Datenbank](https://database.lichess.org/#puzzles) (vorher mit `unzstd` entpacken) oder einer JSON-Liste von `Puzzle`-Objekten. Die App bringt **keine** eigenen Puzzles mit. Filter nach Wertung, Tipp, Lösung anzeigen, Fortschritt in IndexedDB.
 - **Partien** – gegen Stockfish (8 Stufen, Farbwahl) oder zu zweit am Gerät. Laufende Partie wird automatisch gesichert; beendete Partien landen in der Liste und lassen sich in der Analyse öffnen.
 - **Analyse** – freie Züge für beide Seiten, Bewertungsbalken, bester Zug als Pfeil, Hauptvariante, Zugnavigation, FEN/PGN laden.
+  - **Partie-Analyse:** Stockfish bewertet jede Stellung (Tiefe 10–20, Standard 14) mit Fortschritt und Abbrechen; Ergebnisse werden pro Partie in IndexedDB gespeichert. Zugbewertung wie bei Lichess (Gewinnwahrscheinlichkeit, ?! ≥ 10, ? ≥ 20, ?? ≥ 30 Prozentpunkte, ★ = bester Zug), Genauigkeit pro Spieler, Eval-Graph, Schlüsselmomente, Wischgesten, Varianten mit „Zurück zur Partie“, „Meine Fehler üben“.
+  - **KI-Erklärung:** „Für Claude kopieren“ erzeugt einen Prompt mit PGN, FEN, Zügen, Bewertungen und Hauptvariante (Teilen bzw. Zwischenablage). Optional mit eigenem Anthropic-API-Key (nur lokal gespeichert) direkt in der App erklären lassen.
 - Gemeinsame Board-Komponente (`src/components/Board.tsx`) mit Tippen-zum-Ziehen, Drag & Drop und Umwandlungsauswahl.
 
 ## Struktur
@@ -56,6 +58,7 @@ npm install
 npm run dev        # kopiert Stockfish nach public/stockfish und startet Vite
 npm run build      # Typecheck + Produktionsbuild nach dist/
 npm run preview
+npm test           # vitest
 ```
 
 Für einen Build unter einem Unterpfad: `BASE_PATH=/schach-pwa/ npm run build`.
