@@ -94,6 +94,19 @@ export async function saveGame(game: SavedGame): Promise<void> {
   );
 }
 
+/** Speichert mehrere Partien in einem Schritt (gleiche id wird überschrieben). */
+export async function saveGames(games: SavedGame[]): Promise<void> {
+  if (games.length === 0) return;
+  await update<SavedGame[]>(
+    KEYS.games,
+    (old) => {
+      const ids = new Set(games.map((g) => g.id));
+      return [...games, ...(old ?? []).filter((g) => !ids.has(g.id))];
+    },
+    store,
+  );
+}
+
 export async function deleteGame(id: string): Promise<void> {
   await update<SavedGame[]>(KEYS.games, (old) => (old ?? []).filter((g) => g.id !== id), store);
 }

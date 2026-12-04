@@ -43,12 +43,38 @@ export interface SavedGame {
   pgn: string;
   /** "1-0", "0-1", "1/2-1/2" oder "*" */
   result: string;
-  mode: 'engine' | 'local';
+  /** 'import' = von Chess.com geladen oder als PGN eingefügt (Details in `imported`). */
+  mode: 'engine' | 'local' | 'import';
   /** Farbe des menschlichen Spielers im Engine-Modus. */
   playerColor?: Side;
   engineLevel?: number;
   createdAt: number;
   updatedAt: number;
+  /** Nur bei mode === 'import'. */
+  imported?: ImportedGameInfo;
+}
+
+export type TimeClass = 'bullet' | 'blitz' | 'rapid' | 'daily';
+
+/** Metadaten einer importierten Partie (Chess.com oder eingefügtes PGN). */
+export interface ImportedGameInfo {
+  source: 'chesscom' | 'pgn';
+  /** Chess.com-Benutzername (klein geschrieben), für den die Partie geladen wurde. */
+  username?: string;
+  white: string;
+  black: string;
+  whiteRating?: number;
+  blackRating?: number;
+  /** Farbe des eigenen Kontos, falls bekannt. */
+  userColor?: Side;
+  timeClass?: TimeClass;
+  /** Spielende bzw. Datum der Partie (ms). */
+  endTime?: number;
+  eco?: string;
+  opening?: string;
+  accuracyWhite?: number;
+  accuracyBlack?: number;
+  url?: string;
 }
 
 export interface PuzzleAttempt {
