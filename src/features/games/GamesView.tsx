@@ -1,0 +1,359 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Chess } from 'chess.js';
+import { Board } from '../../components/Board';
+import { analyse, EngineCancelled, newGame as engineNewGame } from '../../lib/engine';
+import { gameResultCode, gameResultText, parseUci, tryMove } from '../../lib/chess';
+import { deleteGame, getCurrentGame, getGames, saveGame, setCurrentGame } from '../../lib/storage';
+import type { SavedGame, Side, UciMove } from '../../lib/types';
+
+/** Spielstärke 1–8 → Suchtiefe und Stockfish-Skill-Level. */
+const LEVELS = [
+  { depth: 1, skill: 0 },
+  { depth: 2, skill: 3 },
+  { depth: 4, skill: 6 },
+  { depth: 6, skill: 9 },
+  { depth: 8, skill: 12 },
+  { depth: 10, skill: 15 },
+  { depth: 12, skill: 18 },
+  { depth: 15, skill: 20 },
+];
+
+interface GameSetup {
+  mode: 'engine' | 'local';
+  playerColor: Side;
+  level: number; // 1..8
+}
+
+function newId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function buildPgn(chess: Chess, setup: GameSetup, startedAt: number, result?: string): string {
+  const date = new Date(startedAt);
+  const d = `${date.getFullYear()}.${String(date.getMonth() + 1).padStart(2, '0')}.${String(date.getDate()).padStart(2, '0')}`;
+  const engineName = `Stockfish (Stufe ${setup.level})`;
+  chess.setHeader('Event', setup.mode === 'engine' ? 'Partie gegen Stockfish' : 'Partie zu zweit');
+  chess.setHeader('Date', d);
+  chess.setHeader('White', setup.mode === 'engine' ? (setup.playerColor === 'w' ? 'Ich' : engineName) : 'Weiß');
+  chess.setHeader('Black', setup.mode === 'engine' ? (setup.playerColor === 'b' ? 'Ich' : engineName) : 'Schwarz');
+  chess.setHeader('Result', result ?? gameResultCode(chess));
+  return chess.pgn();
+}
+
+export function GamesView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
+  const [setup, setSetup] = useState<GameSetup>({ mode: 'engine', playerColor: 'w', level: 3 });
+  const [active, setActive] = useState<{ id: string; setup: GameSetup; startedAt: number } | null>(null);
+  const [chess, setChess] = useState(() => new Chess());
+  const [version, setVersion] = useState(0); // erzwingt Re-Render nach Zügen
+  const [thinking, setThinking] = useState(false);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [flipped, setFlipped] = useState(false);
+  const [games, setGames] = useState<SavedGame[]>([]);
+  const engineToken = useRef(0);
+
+  const fen = chess.fen();
+  const history = useMemo(() => chess.history({ verbose: true }), [chess, version]);
+  const last = history.at(-1);
+  const over = chess.isGameOver();
+  const resultText = gameResultText(chess);
+
+  // Gespeicherte Partien und laufende Partie laden.
+  useEffect(() => {
+    void (async () => {
+      setGames(await getGames());
+      const current = await getCurrentGame();
+      if (current) {
+        const c = new Chess();
+        try {
+          c.loadPgn(current.pgn);
+        } catch {
+          return;
+        }
+        const s: GameSetup = { mode: current.mode, playerColor: current.playerColor ?? 'w', level: current.engineLevel ?? 3 };
+        setSetup(s);
+        setChess(c);
+        setActive({ id: current.id, setup: s, startedAt: current.createdAt });
+        setVersion((v) => v + 1);
+      }
+    })();
+  }, []);
+
+  async function persist(c: Chess, a: NonNullable<typeof active>) {
+    const pgn = buildPgn(c, a.setup, a.startedAt);
+    const game: SavedGame = {
+      id: a.id,
+      pgn,
+      result: gameResultCode(c),
+      mode: a.setup.mode,
+      playerColor: a.setup.mode === 'engine' ? a.setup.playerColor : undefined,
+      engineLevel: a.setup.mode === 'engine' ? a.setup.level : undefined,
+      createdAt: a.startedAt,
+      updatedAt: Date.now(),
+    };
+    if (c.isGameOver()) {
+      await saveGame(game);
+      await setCurrentGame(null);
+      setGames(await getGames());
+    } else {
+      await setCurrentGame(game);
+    }
+  }
+
+  function afterMove() {
+    setVersion((v) => v + 1);
+    if (active) void persist(chess, active);
+  }
+
+  const engineSide: Side | null = active && active.setup.mode === 'engine' ? (active.setup.playerColor === 'w' ? 'b' : 'w') : null;
+  const engineTurn = !!engineSide && chess.turn() === engineSide && !over;
+
+  // Engine-Zug
+  useEffect(() => {
+    if (!active || !engineTurn) return;
+    const token = ++engineToken.current;
+    const lvl = LEVELS[active.setup.level - 1] ?? LEVELS[2];
+    setThinking(true);
+    setEngineError(null);
+    const started = Date.now();
+    analyse(fen, lvl.depth, { skillLevel: lvl.skill })
+      .then(async (res) => {
+        // kurze Mindestbedenkzeit, damit der Zug sichtbar wird
+        const wait = Math.max(0, 350 - (Date.now() - started));
+        if (wait) await new Promise((r) => setTimeout(r, wait));
+        if (token !== engineToken.current || !res.bestMove) return;
+        if (tryMove(chess, parseUci(res.bestMove))) afterMove();
+      })
+      .catch((e) => {
+        if (!(e instanceof EngineCancelled) && token === engineToken.current) setEngineError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (token === engineToken.current) setThinking(false);
+      });
+  }, [fen, engineTurn, active]);
+
+  function onMove(m: UciMove): boolean {
+    if (!active || over || engineTurn) return false;
+    if (!tryMove(chess, m)) return false;
+    afterMove();
+    return true;
+  }
+
+  function start() {
+    engineToken.current++;
+    engineNewGame();
+    const c = new Chess();
+    const a = { id: newId(), setup, startedAt: Date.now() };
+    setChess(c);
+    setActive(a);
+    setFlipped(false);
+    setVersion((v) => v + 1);
+    void persist(c, a);
+  }
+
+  function undo() {
+    if (!active) return;
+    engineToken.current++;
+    setThinking(false);
+    if (active.setup.mode === 'engine') {
+      // bis der Spieler wieder am Zug ist
+      chess.undo();
+      if (chess.turn() !== active.setup.playerColor) chess.undo();
+    } else {
+      chess.undo();
+    }
+    afterMove();
+  }
+
+  async function resign() {
+    if (!active) return;
+    if (!confirm('Partie aufgeben?')) return;
+    engineToken.current++;
+    const loser = active.setup.mode === 'engine' ? active.setup.playerColor : chess.turn();
+    const result = loser === 'w' ? '0-1' : '1-0';
+    chess.setHeader('Termination', `${loser === 'w' ? 'Weiß' : 'Schwarz'} gibt auf`);
+    await saveGame({
+      id: active.id,
+      pgn: buildPgn(chess, active.setup, active.startedAt, result),
+      result,
+      mode: active.setup.mode,
+      playerColor: active.setup.mode === 'engine' ? active.setup.playerColor : undefined,
+      engineLevel: active.setup.mode === 'engine' ? active.setup.level : undefined,
+      createdAt: active.startedAt,
+      updatedAt: Date.now(),
+    });
+    await setCurrentGame(null);
+    setGames(await getGames());
+    setActive(null);
+  }
+
+  async function saveCurrent() {
+    if (!active) return;
+    await saveGame({
+      id: active.id,
+      pgn: buildPgn(chess, active.setup, active.startedAt),
+      result: gameResultCode(chess),
+      mode: active.setup.mode,
+      playerColor: active.setup.mode === 'engine' ? active.setup.playerColor : undefined,
+      engineLevel: active.setup.mode === 'engine' ? active.setup.level : undefined,
+      createdAt: active.startedAt,
+      updatedAt: Date.now(),
+    });
+    setGames(await getGames());
+  }
+
+  const baseOrientation = active?.setup.mode === 'engine' && active.setup.playerColor === 'b' ? 'black' : 'white';
+  const orientation = flipped ? (baseOrientation === 'white' ? 'black' : 'white') : baseOrientation;
+  const movable: Side | 'both' | 'none' = !active || over ? 'none' : active.setup.mode === 'local' ? 'both' : engineTurn ? 'none' : active.setup.playerColor;
+
+  const movePairs = useMemo(() => {
+    const pairs: { no: number; w?: string; b?: string }[] = [];
+    history.forEach((m, i) => {
+      const no = Math.floor(i / 2) + 1;
+      if (i % 2 === 0) pairs.push({ no, w: m.san });
+      else pairs[pairs.length - 1].b = m.san;
+    });
+    return pairs;
+  }, [history]);
+
+  return (
+    <div className="view">
+      {!active ? (
+        <div className="card">
+          <h2>Neue Partie</h2>
+          <div className="segmented" role="radiogroup" aria-label="Modus">
+            <button type="button" className={setup.mode === 'engine' ? 'active' : ''} onClick={() => setSetup({ ...setup, mode: 'engine' })}>
+              Gegen Stockfish
+            </button>
+            <button type="button" className={setup.mode === 'local' ? 'active' : ''} onClick={() => setSetup({ ...setup, mode: 'local' })}>
+              Zu zweit
+            </button>
+          </div>
+          {setup.mode === 'engine' && (
+            <>
+              <div className="segmented" role="radiogroup" aria-label="Farbe">
+                <button type="button" className={setup.playerColor === 'w' ? 'active' : ''} onClick={() => setSetup({ ...setup, playerColor: 'w' })}>
+                  Weiß
+                </button>
+                <button type="button" className={setup.playerColor === 'b' ? 'active' : ''} onClick={() => setSetup({ ...setup, playerColor: 'b' })}>
+                  Schwarz
+                </button>
+              </div>
+              <label className="slider">
+                Stufe {setup.level}
+                <input type="range" min={1} max={LEVELS.length} value={setup.level} onChange={(e) => setSetup({ ...setup, level: Number(e.target.value) })} />
+              </label>
+            </>
+          )}
+          <button type="button" className="btn primary block" onClick={start}>
+            Partie starten
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="info-row">
+            <span className="chip">{active.setup.mode === 'engine' ? `Stockfish · Stufe ${active.setup.level}` : 'Zu zweit'}</span>
+            <span className="status">{resultText ?? (thinking ? 'Stockfish denkt…' : `${chess.turn() === 'w' ? 'Weiß' : 'Schwarz'} am Zug${chess.isCheck() ? ' – Schach!' : ''}`)}</span>
+          </div>
+          <Board id="game-board" fen={fen} orientation={orientation} movable={movable} onMove={onMove} lastMove={last ? { from: last.from, to: last.to } : null} />
+          {engineError && <p className="error">{engineError}</p>}
+          <div className="controls">
+            <button type="button" className="btn" onClick={undo} disabled={history.length === 0}>
+              Zurück
+            </button>
+            <button type="button" className="btn" onClick={() => setFlipped((f) => !f)}>
+              Drehen
+            </button>
+            {!over && (
+              <button type="button" className="btn" onClick={resign}>
+                Aufgeben
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => onAnalyse(buildPgn(chess, active.setup, active.startedAt))}>
+              Analysieren
+            </button>
+          </div>
+          <div className="controls">
+            <button type="button" className="btn" onClick={saveCurrent}>
+              Speichern
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={async () => {
+                engineToken.current++;
+                await setCurrentGame(null);
+                setActive(null);
+              }}
+            >
+              Neue Partie
+            </button>
+          </div>
+          {movePairs.length > 0 && (
+            <ol className="move-list">
+              {movePairs.map((p) => (
+                <li key={p.no}>
+                  <span className="move-no">{p.no}.</span>
+                  <span>{p.w}</span>
+                  <span>{p.b ?? ''}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </>
+      )}
+
+      {games.length > 0 && (
+        <div className="card">
+          <h2>Gespeicherte Partien</h2>
+          <ul className="game-list">
+            {games.map((g) => (
+              <SavedGameRow
+                key={g.id}
+                game={g}
+                onAnalyse={() => onAnalyse(g.pgn)}
+                onDelete={async () => {
+                  if (!confirm('Partie löschen?')) return;
+                  await deleteGame(g.id);
+                  setGames(await getGames());
+                }}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SavedGameRow({ game, onAnalyse, onDelete }: { game: SavedGame; onAnalyse: () => void; onDelete: () => void }) {
+  const info = useMemo(() => {
+    const c = new Chess();
+    try {
+      c.loadPgn(game.pgn);
+    } catch {
+      return { white: '?', black: '?', moves: 0 };
+    }
+    const h = c.getHeaders();
+    return { white: h.White ?? 'Weiß', black: h.Black ?? 'Schwarz', moves: Math.ceil(c.history().length / 2) };
+  }, [game.pgn]);
+  return (
+    <li>
+      <div className="game-meta">
+        <strong>
+          {info.white} – {info.black}
+        </strong>
+        <span className="muted">
+          {game.result} · {info.moves} Züge · {new Date(game.updatedAt).toLocaleDateString('de-DE')}
+        </span>
+      </div>
+      <div className="row-actions">
+        <button type="button" className="btn small" onClick={onAnalyse}>
+          Analyse
+        </button>
+        <button type="button" className="btn small danger" onClick={onDelete} aria-label="Löschen">
+          ✕
+        </button>
+      </div>
+    </li>
+  );
+}

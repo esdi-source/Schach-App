@@ -1,0 +1,60 @@
+# Schach-PWA
+
+Mobile-first Schach-App als Progressive Web App: **Puzzles**, **Partien** und **Analyse** – mit Stockfish direkt im Browser, offline nutzbar.
+
+**Stack:** Vite · React · TypeScript · [chess.js](https://github.com/jhlywa/chess.js) · [react-chessboard](https://github.com/Clariity/react-chessboard) · [stockfish](https://www.npmjs.com/package/stockfish) (Lite, single-threaded WASM) · [idb-keyval](https://github.com/jakearchibald/idb-keyval) · vite-plugin-pwa
+
+## Funktionen
+
+- **Puzzles** – Import einer CSV im Format der [Lichess-Puzzle-Datenbank](https://database.lichess.org/#puzzles) (vorher mit `unzstd` entpacken) oder einer JSON-Liste von `Puzzle`-Objekten. Die App bringt **keine** eigenen Puzzles mit. Filter nach Wertung, Tipp, Lösung anzeigen, Fortschritt in IndexedDB.
+- **Partien** – gegen Stockfish (8 Stufen, Farbwahl) oder zu zweit am Gerät. Laufende Partie wird automatisch gesichert; beendete Partien landen in der Liste und lassen sich in der Analyse öffnen.
+- **Analyse** – freie Züge für beide Seiten, Bewertungsbalken, bester Zug als Pfeil, Hauptvariante, Zugnavigation, FEN/PGN laden.
+- Gemeinsame Board-Komponente (`src/components/Board.tsx`) mit Tippen-zum-Ziehen, Drag & Drop und Umwandlungsauswahl.
+
+## Struktur
+
+```
+src/
+  components/Board.tsx        gemeinsames Brett
+  features/puzzles/           Puzzle-Tab + Import
+  features/games/             Partien-Tab
+  features/analysis/          Analyse-Tab
+  lib/types.ts                Puzzle, EngineResult, SavedGame, …
+  lib/engine.ts               Stockfish-Worker: analyse(fen, depth) → {cp|mate, bestMove, pv}
+  lib/storage.ts              IndexedDB-Helfer (idb-keyval)
+  lib/chess.ts                UCI/SAN-Helfer, Bewertungsformatierung
+scripts/copy-stockfish.mjs    kopiert die Engine nach public/stockfish/
+```
+
+### Puzzle-Format
+
+```ts
+interface Puzzle { id: string; fen: string; moves: string[] /* UCI */; rating: number; themes: string[]; popularity: number }
+```
+
+Wie bei Lichess ist `fen` die Stellung **vor** dem Gegnerzug `moves[0]`; der Löser spielt `moves[1]`, `moves[3]`, …
+
+### Engine
+
+`analyse(fen, depth, { onInfo?, skillLevel? })` liefert ein Promise mit `{ cp } | { mate }` (aus Sicht von Weiß), `bestMove`, `pv` (UCI) und `depth`. Eine neue Anfrage bricht die laufende ab. Verwendet wird `stockfish-*-lite-single` – braucht keinen `SharedArrayBuffer` und damit keine COOP/COEP-Header, läuft also auf GitHub Pages.
+
+## Entwicklung
+
+```bash
+npm install
+npm run dev        # kopiert Stockfish nach public/stockfish und startet Vite
+npm run build      # Typecheck + Produktionsbuild nach dist/
+npm run preview
+```
+
+Für einen Build unter einem Unterpfad: `BASE_PATH=/schach-pwa/ npm run build`.
+
+## Deployment (GitHub Pages)
+
+`.github/workflows/deploy.yml` baut bei jedem Push auf `main` und veröffentlicht `dist/`. Der Base-Path kommt aus `actions/configure-pages` (`/<repo>` für Projektseiten, leer für `<user>.github.io` oder eigene Domain).
+
+Einmalig im Repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+
+## Lizenz
+
+Stockfish ist unter der GPL-3.0 lizenziert; da die Engine mit ausgeliefert wird, steht dieses Projekt ebenfalls unter GPL-3.0-or-later.
