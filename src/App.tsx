@@ -3,6 +3,8 @@ import { ChartSpline, ChessKnight, Puzzle, type LucideIcon } from 'lucide-react'
 import { PuzzlesView } from './features/puzzles/PuzzlesView';
 import { GamesView } from './features/games/GamesView';
 import { AnalysisView } from './features/analysis/AnalysisView';
+import { FlowProvider } from './features/flow/FlowContext';
+import { FlowHeader } from './features/flow/FlowChrome';
 
 type Tab = 'puzzles' | 'games' | 'analysis';
 
@@ -45,29 +47,34 @@ export default function App() {
   const seedConsumed = useCallback(() => setAnalysisPgn(null), []);
 
   return (
-    <div className="app">
-      <header className="app-header">
-        <h1>{LABELS[tab]}</h1>
-      </header>
-      <main className="app-main">
-        {/* Nur der aktive Tab ist gemountet, damit sich Engine-Anfragen nicht überschneiden. */}
-        <div key={tab} className="tab-pane">
-          {tab === 'puzzles' && <PuzzlesView />}
-          {tab === 'games' && <GamesView onAnalyse={openInAnalysis} />}
-          {tab === 'analysis' && <AnalysisView seedPgn={analysisPgn} onSeedConsumed={seedConsumed} />}
-        </div>
-      </main>
-      <nav className="bottom-nav" aria-label="Hauptnavigation">
-        {(Object.keys(LABELS) as Tab[]).map((t) => {
-          const Icon = ICONS[t];
-          return (
-            <button key={t} type="button" className={t === tab ? 'active' : ''} aria-current={t === tab ? 'page' : undefined} onClick={() => setTab(t)}>
-              <Icon size={22} strokeWidth={t === tab ? 2.1 : 1.7} aria-hidden="true" />
-              <span>{LABELS[t]}</span>
-            </button>
-          );
-        })}
-      </nav>
-    </div>
+    <FlowProvider>
+      <div className="app">
+        <header className="app-header">
+          <div className="app-header-inner">
+            <h1>{LABELS[tab]}</h1>
+            <FlowHeader />
+          </div>
+        </header>
+        <main className="app-main">
+          {/* Nur der aktive Tab ist gemountet, damit sich Engine-Anfragen nicht überschneiden. */}
+          <div key={tab} className="tab-pane">
+            {tab === 'puzzles' && <PuzzlesView />}
+            {tab === 'games' && <GamesView onAnalyse={openInAnalysis} />}
+            {tab === 'analysis' && <AnalysisView seedPgn={analysisPgn} onSeedConsumed={seedConsumed} />}
+          </div>
+        </main>
+        <nav className="bottom-nav" aria-label="Hauptnavigation">
+          {(Object.keys(LABELS) as Tab[]).map((t) => {
+            const Icon = ICONS[t];
+            return (
+              <button key={t} type="button" className={t === tab ? 'active' : ''} aria-current={t === tab ? 'page' : undefined} onClick={() => setTab(t)}>
+                <Icon size={22} strokeWidth={t === tab ? 2.1 : 1.7} aria-hidden="true" />
+                <span>{LABELS[t]}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+    </FlowProvider>
   );
 }

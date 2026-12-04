@@ -11,6 +11,7 @@ Mobile-first Schach-App als Progressive Web App: **Puzzles**, **Partien** und **
 - **Analyse** – freie Züge für beide Seiten, Bewertungsbalken, bester Zug als Pfeil, Hauptvariante, Zugnavigation, FEN/PGN laden.
   - **Partie-Analyse:** Stockfish bewertet jede Stellung (Tiefe 10–20, Standard 14) mit Fortschritt und Abbrechen; Ergebnisse werden pro Partie in IndexedDB gespeichert. Zugbewertung wie bei Lichess (Gewinnwahrscheinlichkeit, ?! ≥ 10, ? ≥ 20, ?? ≥ 30 Prozentpunkte, ★ = bester Zug), Genauigkeit pro Spieler, Eval-Graph, Schlüsselmomente, Wischgesten, Varianten mit „Zurück zur Partie“, „Meine Fehler üben“.
   - **KI-Erklärung:** „Für Claude kopieren“ erzeugt einen Prompt mit PGN, FEN, Zügen, Bewertungen und Hauptvariante (Teilen bzw. Zwischenablage). Optional mit eigenem Anthropic-API-Key (nur lokal gespeichert) direkt in der App erklären lassen.
+- **Flow-Modus (optional, Schalter „Flow“ oben rechts)** – belohnende Zusatzebene, standardmäßig aus; im ausgeschalteten Zustand ändert sich nichts. Eingeschaltet gibt es: XP und Level (Ring und Linie in der Kopfzeile), Kombo für Puzzles ohne Fehler und Tipp (steigende Tonhöhe, Ausrufe, glühendes Brett), Tagesziel mit Serie und Bonus, Erfolge, Sprint (3 Minuten, 3 Leben), automatisch nächstes Puzzle, Klänge (live per WebAudio erzeugt), Vibration, Konfetti, XP für Partien und Analyse sowie die „Pop-Pause“ zum Abschalten (ohne XP). Fehler setzen nur die Kombo zurück; XP, Level und Erfolge gehen nie verloren. Der Stand liegt lokal in `localStorage` (`schach-pwa:flow`). Die Spielmechanik ist reine, getestete Logik in `src/features/flow/progress.ts`. Vibration: Android per `navigator.vibrate`; iOS-Safari kennt das nicht, dort gibt es nur einen Behelf über `<input switch>` (ab iOS 17.4, ohne Garantie).
 - Gemeinsame Board-Komponente (`src/components/Board.tsx`) mit Tippen-zum-Ziehen, Drag & Drop und Umwandlungsauswahl.
 
 ## Struktur
@@ -21,6 +22,7 @@ src/
   features/puzzles/           Puzzle-Tab + Import
   features/games/             Partien-Tab
   features/analysis/          Analyse-Tab
+  features/flow/              Flow-Modus (XP, Kombo, Sprint, Klänge, Konfetti)
   lib/types.ts                Puzzle, EngineResult, SavedGame, …
   lib/engine.ts               Stockfish-Worker: analyse(fen, depth) → {cp|mate, bestMove, pv}
   lib/storage.ts              IndexedDB-Helfer (idb-keyval)

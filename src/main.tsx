@@ -4,6 +4,7 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App';
 import '@fontsource-variable/familjen-grotesk/wght.css';
 import './styles.css';
+import './features/flow/flow.css';
 
 registerSW({ immediate: true });
 

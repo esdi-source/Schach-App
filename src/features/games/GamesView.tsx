@@ -5,6 +5,8 @@ import { Board } from '../../components/Board';
 import { ErrorNote, Spinner } from '../../components/ui';
 import { analyse, EngineCancelled, newGame as engineNewGame } from '../../lib/engine';
 import { gameResultCode, gameResultText, parseUci, tryMove } from '../../lib/chess';
+import { claimOnce, useFlow } from '../flow/FlowContext';
+import type { GameResult } from '../flow/progress';
 import { deleteGame, getCurrentGame, getGames, saveGame, setCurrentGame } from '../../lib/storage';
 import type { SavedGame, Side, UciMove } from '../../lib/types';
 import { ChesscomView } from './ChesscomView';
@@ -103,6 +105,18 @@ function PlayView({ onAnalyse }: { onAnalyse: (pgn: string) => void }) {
   const last = history.at(-1);
   const over = chess.isGameOver();
   const resultText = gameResultText(chess);
+
+  // Flow-Modus: Belohnung, sobald eine Partie regulär zu Ende geht (Aufgeben zählt nicht).
+  const flow = useFlow();
+  useEffect(() => {
+    if (!over || !active || !flow.enabled) return;
+    if (!claimOnce(`game:${active.id}`)) return;
+    let result: GameResult = 'casual';
+    if (active.setup.mode === 'engine') {
+      result = chess.isCheckmate() ? (chess.turn() === active.setup.playerColor ? 'loss' : 'win') : 'draw';
+    }
+    flow.gameFinished(result, active.setup.level);
+  }, [over, active, flow.enabled]);
 
   // Gespeicherte Partien und laufende Partie laden.
   useEffect(() => {

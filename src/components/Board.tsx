@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Chess, type Square } from 'chess.js';
 import { Chessboard, defaultPieces, type Arrow, type ChessboardOptions } from 'react-chessboard';
 import { findKingSquare } from '../lib/chess';
+import { useFlow } from '../features/flow/FlowContext';
 import type { PromotionPiece, Side, UciMove } from '../lib/types';
 
 export interface BoardProps {
@@ -60,6 +61,20 @@ export function Board({ fen, orientation = 'white', movable = 'both', onMove, la
   }, [fen]);
   const [selected, setSelected] = useState<string | null>(null);
   const [promotion, setPromotion] = useState<PendingPromotion | null>(null);
+
+  // Flow-Modus: Klang zu jedem neuen Zug (Zug, Schlag, Schach).
+  const flow = useFlow();
+  const flowRef = useRef(flow);
+  flowRef.current = flow;
+  const prev = useRef({ fen, last: lastMove ? `${lastMove.from}${lastMove.to}` : null });
+  useEffect(() => {
+    const last = lastMove ? `${lastMove.from}${lastMove.to}` : null;
+    const before = prev.current;
+    prev.current = { fen, last };
+    if (!flowRef.current.enabled || !last || last === before.last || fen === before.fen) return;
+    const pieces = (f: string) => f.split(' ')[0].replace(/[^a-zA-Z]/g, '').length;
+    flowRef.current.sound(chess.isCheck() ? 'check' : pieces(fen) < pieces(before.fen) ? 'capture' : 'move');
+  }, [fen, chess, lastMove]);
 
   // Auswahl verwerfen, wenn sich die Stellung ändert.
   useEffect(() => {

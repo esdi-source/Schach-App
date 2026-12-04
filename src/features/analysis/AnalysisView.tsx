@@ -21,6 +21,7 @@ import { Board } from '../../components/Board';
 import { ErrorNote, Spinner } from '../../components/ui';
 import { analyse, EngineCancelled, stopAnalysis } from '../../lib/engine';
 import { formatLine, formatScore, gameResultText, parseUci, START_FEN, toUci, tryMove, uciLineToSan } from '../../lib/chess';
+import { claimOnce, useFlow } from '../flow/FlowContext';
 import { getSetting, setSetting } from '../../lib/storage';
 import type { EngineResult, Side, UciMove } from '../../lib/types';
 import { EvalGraph } from './EvalGraph';
@@ -336,6 +337,13 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     return out;
   }, [evals, line.moves, firstColor]);
   const complete = reviews.length > 0 && reviews.every(Boolean);
+
+  // Flow-Modus: einmalige Belohnung, wenn eine Partie vollständig analysiert ist.
+  const flow = useFlow();
+  useEffect(() => {
+    if (!complete || !review || !flow.enabled) return;
+    if (claimOnce(`analysis:${review.key}`)) flow.analysisDone();
+  }, [complete, review, flow.enabled]);
   const doneReviews = useMemo(() => reviews.filter((r): r is MoveReview => !!r), [reviews]);
   const accuracy = useMemo(() => (complete ? gameAccuracy(doneReviews) : null), [complete, doneReviews]);
   const moments = useMemo(() => keyMoments(doneReviews), [doneReviews]);
@@ -561,10 +569,16 @@ export function AnalysisView({ seedPgn, onSeedConsumed }: { seedPgn: string | nu
     const chess = new Chess(fen);
     const mv = tryMove(chess, m);
     if (!mv) return false;
+    const right = toUci(mv) === solution;
     setPractice({
       ...practice,
-      status: toUci(mv) === solution ? 'right' : 'wrong',
+      status: right ? 'right' : 'wrong',
     });
+    if (flow.enabled) {
+      if (!right) flow.sound('wrong');
+      else if (review && claimOnce(`fix:${review.key}:${practicePly}`)) flow.mistakeFixed();
+      else flow.sound('correct', { combo: 2 });
+    }
     return false; // Brett bleibt in der Ausgangsstellung, die Lösung wird als Pfeil gezeigt
   }
 

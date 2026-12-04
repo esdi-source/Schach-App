@@ -21,6 +21,9 @@ import {
   type PuzzleFilter,
   type PuzzlePosition,
 } from './trainer';
+import { useFlow } from '../flow/FlowContext';
+import { comboTier } from '../flow/progress';
+import { SprintBar, SprintResult, SprintStart, useSprint } from '../flow/Sprint';
 import './puzzles.css';
 
 type Status = 'searching' | 'empty' | 'opponent' | 'playing' | 'wrong' | 'solved' | 'revealing' | 'revealed';
@@ -30,6 +33,9 @@ const OPPONENT_DELAY = 450;
 const FIRST_MOVE_DELAY = 600;
 const WRONG_SHOW_MS = 750;
 const REVEAL_STEP_MS = 700;
+/** Flow-Modus: Pause nach einem sauber gelösten Puzzle, bevor das nächste kommt. */
+const FLOW_ADVANCE_MS = 1100;
+const SPRINT_ADVANCE_MS = 500;
 
 function vibrate(pattern: number | number[]) {
   try {
@@ -68,6 +74,14 @@ export function PuzzlesView() {
   const recorded = useRef(false);
   const timers = useRef<number[]>([]);
   const request = useRef(0);
+
+  // Flow-Modus (Zusatzebene; im Standardmodus bleibt alles beim Alten).
+  const flow = useFlow();
+  const sprint = useSprint((score) => flow.sprintFinished(score));
+  const hintUsed = useRef(false);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const nextRef = useRef<() => Promise<void>>(async () => {});
+  const tap = (pattern: number | number[]) => (flow.enabled ? flow.buzz(pattern) : vibrate(pattern));
 
   const clearTimers = () => {
     timers.current.forEach((t) => window.clearTimeout(t));
@@ -117,6 +131,7 @@ export function PuzzlesView() {
   const startPuzzle = useCallback((p: Puzzle) => {
     clearTimers();
     recorded.current = false;
+    hintUsed.current = false;
     setPuzzle(p);
     setPos({ fen: p.fen, step: 0, lastMove: null });
     setWrongMove(null);
@@ -164,6 +179,19 @@ export function PuzzlesView() {
     }
   }, [effectiveSource, progress, puzzle, player.rating, filter, imported, startPuzzle]);
 
+  nextRef.current = nextPuzzle;
+
+  // Schaltet der Nutzer den Flow-Modus mitten im Sprint aus, endet der Sprint ohne Wertung.
+  const sprintPhase = sprint.state.phase;
+  const resetSprint = sprint.reset;
+  useEffect(() => {
+    if (!flow.enabled && sprintPhase !== 'idle') resetSprint();
+  }, [flow.enabled, sprintPhase, resetSprint]);
+  // Nach dem Sprint-Ende laufen keine Rest-Timer des letzten Puzzles mehr.
+  useEffect(() => {
+    if (sprintPhase === 'over') clearTimers();
+  }, [sprintPhase]);
+
   // Erstes Puzzle starten, sobald alles geladen ist (und nach einem Quellenwechsel).
   const started = useRef<SourceMode | null>(null);
   useEffect(() => {
@@ -191,27 +219,39 @@ export function PuzzlesView() {
 
     if (r.kind === 'wrong') {
       // Zug kurz zeigen, rot markieren und zurücknehmen.
-      vibrate([90, 60, 90]);
+      if (flow.enabled) flow.puzzleFailed();
+      else vibrate([90, 60, 90]);
       setWrongMove({ fen: r.fen, move: r.move });
       setStatus('wrong');
       setFailed(true);
       finish(false);
+      // Im Sprint kostet ein Fehler ein Leben und das nächste Puzzle folgt sofort.
+      const livesLeft = sprint.state.phase === 'running' ? sprint.miss() : null;
       later(() => {
         setWrongMove(null);
-        setStatus('playing');
+        if (livesLeft === null) setStatus('playing');
+        else if (livesLeft > 0) void nextRef.current();
       }, WRONG_SHOW_MS);
       return true;
     }
 
-    vibrate(35);
+    tap(35);
     setPos({ fen: r.fen, step: pos.step + 1, lastMove: r.move });
     const solvedNow = () => {
       setStatus('solved');
       if (!failed) {
         setCelebrate((c) => c + 1);
-        vibrate([40, 50, 120]);
+        if (!flow.enabled) vibrate([40, 50, 120]);
       }
       finish(true);
+      if (!flow.enabled) return;
+      flow.puzzleSolved({ rating: puzzle.rating, clean: !failed && !hintUsed.current, anchor: boardRef.current });
+      if (sprint.state.phase === 'running') {
+        sprint.hit();
+        later(() => void nextRef.current(), SPRINT_ADVANCE_MS);
+      } else if (flow.state.autoNext && !failed) {
+        later(() => void nextRef.current(), FLOW_ADVANCE_MS);
+      }
     };
     if (!r.reply) {
       solvedNow();
@@ -229,6 +269,7 @@ export function PuzzlesView() {
 
   function showHint() {
     if (!puzzle || !pos || status !== 'playing') return;
+    hintUsed.current = true;
     setHint(hintSquare(puzzle, pos.step));
   }
 
@@ -236,6 +277,7 @@ export function PuzzlesView() {
     if (!puzzle || !pos) return;
     clearTimers();
     finish(false);
+    flow.puzzleFailed(true);
     setFailed(true);
     setWrongMove(null);
     setHint(null);
@@ -247,6 +289,16 @@ export function PuzzlesView() {
       later(() => setPos(positionAt(puzzle, i)), REVEAL_STEP_MS * (i - from));
     }
     later(() => setStatus('revealed'), REVEAL_STEP_MS * (puzzle.moves.length - from) + 50);
+  }
+
+  function startSprint() {
+    sprint.start();
+    void nextPuzzle();
+  }
+
+  function leaveSprint() {
+    sprint.reset();
+    void nextPuzzle();
   }
 
   async function updateFilter(next: PuzzleFilter) {
@@ -415,64 +467,76 @@ export function PuzzlesView() {
         )
       ) : (
         <>
-          <div className="info-row">
-            <span className="chip" title="Schwierigkeit des Puzzles">
-              Puzzle <span className="num">{puzzle.rating}</span>
-            </span>
-            <span className={`status status-${status === 'revealed' ? 'wrong' : status}`} role="status">
-              {status === 'solved' && <Check size={16} strokeWidth={2.5} aria-hidden="true" />}
-              {status === 'wrong' && <X size={16} strokeWidth={2.5} aria-hidden="true" />}
-              {statusText[status]}
-            </span>
-          </div>
-          <div className={`puzzle-board-wrap feedback${status === 'wrong' ? ' shake is-wrong' : ''}${status === 'solved' && !failed ? ' is-solved' : ''}`}>
-            <Board
-              id="puzzle-board"
-              fen={shownFen}
-              orientation={solver === 'w' ? 'white' : 'black'}
-              movable={status === 'playing' ? solver : 'none'}
-              onMove={onMove}
-              lastMove={shownLast}
-              hintSquare={hint}
-              arrows={arrows}
-            />
-            {status === 'solved' && !failed && (
-              <div key={celebrate} className="puzzle-success" aria-hidden="true">
-                <span>
-                  <Check size={40} strokeWidth={2.75} />
+          {flow.enabled && sprint.state.phase === 'idle' && <SprintStart best={flow.state.bestSprint} onStart={startSprint} />}
+          {sprint.state.phase === 'running' && <SprintBar sprint={sprint.state} />}
+          {sprint.state.phase === 'over' ? (
+            <SprintResult sprint={sprint.state} best={flow.state.bestSprint} onAgain={startSprint} onBack={leaveSprint} />
+          ) : (
+            <div key={flow.enabled ? puzzle.id : 'static'} className="puzzle-stage">
+              <div className="info-row">
+                <span className="chip" title="Schwierigkeit des Puzzles">
+                  Puzzle <span className="num">{puzzle.rating}</span>
+                </span>
+                <span className={`status status-${status === 'revealed' ? 'wrong' : status}`} role="status">
+                  {status === 'solved' && <Check size={16} strokeWidth={2.5} aria-hidden="true" />}
+                  {status === 'wrong' && <X size={16} strokeWidth={2.5} aria-hidden="true" />}
+                  {statusText[status]}
                 </span>
               </div>
-            )}
-          </div>
-          <div className="controls">
-            {!finished && (
-              <>
-                <button type="button" className="btn" onClick={showHint} disabled={status !== 'playing' || !!hint}>
-                  <Lightbulb size={18} aria-hidden="true" />
-                  Tipp
+              <div
+                ref={boardRef}
+                data-tier={flow.enabled ? comboTier(flow.state.combo) : undefined}
+                className={`puzzle-board-wrap feedback${status === 'wrong' ? ' shake is-wrong' : ''}${status === 'solved' && !failed ? ' is-solved' : ''}`}
+              >
+                <Board
+                  id="puzzle-board"
+                  fen={shownFen}
+                  orientation={solver === 'w' ? 'white' : 'black'}
+                  movable={status === 'playing' ? solver : 'none'}
+                  onMove={onMove}
+                  lastMove={shownLast}
+                  hintSquare={hint}
+                  arrows={arrows}
+                />
+                {status === 'solved' && !failed && (
+                  <div key={celebrate} className="puzzle-success" aria-hidden="true">
+                    <span>
+                      <Check size={40} strokeWidth={2.75} />
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="controls">
+                {!finished && sprint.state.phase !== 'running' && (
+                  <>
+                    <button type="button" className="btn" onClick={showHint} disabled={status !== 'playing' || !!hint}>
+                      <Lightbulb size={18} aria-hidden="true" />
+                      Tipp
+                    </button>
+                    <button type="button" className="btn" onClick={revealSolution} disabled={status === 'revealing' || status === 'searching'}>
+                      <Eye size={18} aria-hidden="true" />
+                      Lösung zeigen
+                    </button>
+                  </>
+                )}
+                <button type="button" className={`btn${finished ? ' primary' : ''}`} onClick={() => void nextPuzzle()} disabled={status === 'searching'}>
+                  {sprint.state.phase === 'running' ? 'Überspringen' : 'Nächstes Puzzle'}
+                  <ChevronRight size={18} aria-hidden="true" />
                 </button>
-                <button type="button" className="btn" onClick={revealSolution} disabled={status === 'revealing' || status === 'searching'}>
-                  <Eye size={18} aria-hidden="true" />
-                  Lösung zeigen
-                </button>
-              </>
-            )}
-            <button type="button" className={`btn${finished ? ' primary' : ''}`} onClick={() => void nextPuzzle()} disabled={status === 'searching'}>
-              Nächstes Puzzle
-              <ChevronRight size={18} aria-hidden="true" />
-            </button>
-          </div>
-          <div className="themes">
-            {puzzle.themes.filter(isDisplayTheme).map((t) => (
-              <span key={t} className="chip small">
-                {themeLabel(t)}
-              </span>
-            ))}
-          </div>
-          <a className="lichess-link" href={`https://lichess.org/training/${encodeURIComponent(puzzle.id)}`} target="_blank" rel="noopener noreferrer">
-            Auf Lichess ansehen
-            <ExternalLink size={14} aria-hidden="true" />
-          </a>
+              </div>
+              <div className="themes">
+                {puzzle.themes.filter(isDisplayTheme).map((t) => (
+                  <span key={t} className="chip small">
+                    {themeLabel(t)}
+                  </span>
+                ))}
+              </div>
+              <a className="lichess-link" href={`https://lichess.org/training/${encodeURIComponent(puzzle.id)}`} target="_blank" rel="noopener noreferrer">
+                Auf Lichess ansehen
+                <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            </div>
+          )}
         </>
       )}
       {settings}
